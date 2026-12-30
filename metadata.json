@@ -1,0 +1,6 @@
+{
+  "name": "Naveed Clinic Gunjial - ClinicMate AI",
+  "description": "Complete bilingual (English & Urdu) clinic management platform for Naveed Clinic Gunjial featuring appointment booking, live token queue, AI symptom check, admin & patient dashboards, home visits, reviews, fee records, 6 themes, responsive device preview, and Supabase integration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
