@@ -104,7 +104,7 @@ interface ClinicContextValue {
     preferredTime: string;
     visitType: VisitType | string;
     notes?: string;
-  }) => Appointment;
+  }) => Promise<{ appointment: Appointment | null; savedToSupabase: boolean; error?: string }>;
   updateAppointmentStatus: (id: string, status: AppointmentStatus) => void;
   callNextQueueToken: (date: string) => Appointment | null;
   reviews: ClinicReview[];
@@ -419,7 +419,7 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [language, showToast]);
 
   const bookAppointment = useCallback(
-    (input: {
+    async (input: {
       patientName: string;
       phone: string;
       patientEmail?: string;
@@ -427,7 +427,20 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       preferredTime: string;
       visitType: VisitType | string;
       notes?: string;
-    }): Appointment => {
+    }): Promise<{ appointment: Appointment | null; savedToSupabase: boolean; error?: string }> => {
+      const supabase = getSupabaseClient(
+        serverConfig.supabaseUrl,
+        serverConfig.supabasePublishableKey
+      );
+      if (!supabase) {
+        const msg =
+          language === "ur"
+            ? "Supabase کنیکٹ نہیں ہے۔ براہ کرم GitHub Secrets میں VITE_SUPABASE_URL اور VITE_SUPABASE_ANON_KEY شامل کریں۔"
+            : "Supabase is not configured. Please add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in your environment / GitHub Secrets.";
+        showToast(msg);
+        return { appointment: null, savedToSupabase: false, error: msg };
+      }
+
       const tokenNumber = generateNextToken(appointments, input.date);
       const patientId =
         user?.role === "patient"
@@ -435,6 +448,40 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           : `NV-${Math.floor(10300 + Math.random() * 89000)}`;
       const aptFee = clinicSettings.consultationFee || 500;
       const normalizedEmail = (input.patientEmail || "").trim().toLowerCase();
+      const supabasePatientId =
+        user?.id && UUID_REGEX.test(user.id) ? user.id : null;
+
+      const { error } = await supabase.from("appointments").insert({
+        token_number: tokenNumber,
+        patient_id: supabasePatientId,
+        patient_name: input.patientName.trim(),
+        phone: input.phone.trim(),
+        patient_email: normalizedEmail || null,
+        appointment_date: input.date,
+        preferred_time: input.preferredTime,
+        visit_type: String(input.visitType),
+        fee: aptFee,
+        status: "Pending",
+        notes: input.notes?.trim() || "",
+      });
+
+      if (error) {
+        console.warn("[Supabase appointments insert]", error.message);
+        const missingTable =
+          error.code === "PGRST205" ||
+          error.code === "42P01" ||
+          error.message.toLowerCase().includes("could not find the table");
+        const msg = missingTable
+          ? language === "ur"
+            ? "Supabase میں appointments ٹیبل نہیں ملا۔ براہ کرم Settings والا SQL چلائیں۔"
+            : "The appointments table was not found in Supabase. Run the SQL from Settings in Supabase SQL Editor."
+          : language === "ur"
+          ? `Supabase میں بکنگ محفوظ نہ ہو سکی: ${error.message}`
+          : `Could not save booking to Supabase: ${error.message}`;
+        showToast(msg);
+        return { appointment: null, savedToSupabase: false, error: msg };
+      }
+
       const newApt: Appointment = {
         id: `apt-${Date.now()}`,
         tokenNumber,
@@ -446,10 +493,10 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         preferredTime: input.preferredTime,
         visitType: input.visitType,
         fee: aptFee,
-        status: "Confirmed",
+        status: "Pending",
         notes: input.notes?.trim() || "",
         createdAt: new Date().toISOString(),
-        isDemo: serverConfig.previewMode,
+        isDemo: false,
       };
       setAppointments((prev) => [newApt, ...prev]);
 
@@ -469,7 +516,7 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           amount: aptFee,
           paymentStatus: "Pending",
           createdAt: new Date().toISOString(),
-          isDemo: serverConfig.previewMode,
+          isDemo: false,
         },
         ...prev,
       ]);
@@ -480,73 +527,27 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         patientName: newApt.patientName,
         patientPhone: newApt.phone,
         category: "token_confirmed",
-        titleEn: `Token ${tokenNumber} Confirmed`,
-        titleUr: `ٹوکن ${tokenNumber} کنفرم ہو گیا`,
-        messageEn: `Assalam-o-Alaikum ${newApt.patientName}, aapka Token ${tokenNumber} (${input.date}, ${input.preferredTime}) confirm ho gaya hai. ${clinicSettings.clinicName}.`,
-        messageUr: `السلام علیکم ${newApt.patientName}، آپ کا ٹوکن ${tokenNumber} (${input.date}، ${input.preferredTime}) کنفرم ہو گیا ہے۔ ${clinicSettings.clinicNameUr}۔`,
+        titleEn: `Token ${tokenNumber} Submitted`,
+        titleUr: `ٹوکن ${tokenNumber} محفوظ ہو گیا`,
+        messageEn: `Assalam-o-Alaikum ${newApt.patientName}, aapka Token ${tokenNumber} (${input.date}, ${input.preferredTime}) Supabase mein Pending status ke sath save ho gaya hai. ${clinicSettings.clinicName}.`,
+        messageUr: `السلام علیکم ${newApt.patientName}، آپ کا ٹوکن ${tokenNumber} (${input.date}، ${input.preferredTime}) سپابیس میں زیر التواء (Pending) کے طور پر محفوظ ہو گیا ہے۔ ${clinicSettings.clinicNameUr}۔`,
         whatsappSent: false,
       });
 
       pushActivity({
         patientName: newApt.patientName,
         patientId,
-        activity: `Token ${tokenNumber} Confirmed — ${input.visitType}`,
+        activity: `Token ${tokenNumber} Saved (Pending) — ${input.visitType}`,
         status: "Scheduled",
       });
 
-      // Persist directly to connected Supabase backend table `public.appointments`
-      const supabase = getSupabaseClient(
-        serverConfig.supabaseUrl,
-        serverConfig.supabasePublishableKey
+      showToast(
+        language === "ur"
+          ? `ٹوکن ${tokenNumber} کامیابی سے سپابیس ڈیٹا بیس میں محفوظ ہو گیا!`
+          : `Token ${tokenNumber} saved to Supabase database!`
       );
-      if (supabase) {
-        const supabasePatientId =
-          user?.id && UUID_REGEX.test(user.id) ? user.id : null;
-        void supabase
-          .from("appointments")
-          .insert({
-            token_number: newApt.tokenNumber,
-            patient_id: supabasePatientId,
-            patient_name: newApt.patientName,
-            phone: newApt.phone,
-            patient_email: newApt.patientEmail || null,
-            appointment_date: newApt.date,
-            preferred_time: newApt.preferredTime,
-            visit_type: String(newApt.visitType),
-            fee: newApt.fee,
-            status: newApt.status,
-            notes: newApt.notes || "",
-          })
-          .then(({ error }) => {
-            if (error) {
-              console.warn("[Supabase appointments insert]", error.message);
-              const missingTable =
-                error.code === "PGRST205" ||
-                error.code === "42P01" ||
-                error.message.toLowerCase().includes("could not find the table");
-              showToast(
-                missingTable
-                  ? language === "ur"
-                    ? `ٹوکن ${tokenNumber} مقامی طور پر محفوظ ہوا۔ سپابیس SQL Editor میں appointments ٹیبل بنائیں۔`
-                    : `Token ${tokenNumber} saved locally. Run the SQL from Settings in Supabase SQL Editor to create the appointments table.`
-                  : language === "ur"
-                  ? `سپابیس محفوظ نہ ہو سکا: ${error.message}`
-                  : `Supabase sync failed: ${error.message}`
-              );
-            } else {
-              setAppointments((prev) =>
-                prev.map((a) => (a.id === newApt.id ? { ...a, isDemo: false } : a))
-              );
-              showToast(
-                language === "ur"
-                  ? `ٹوکن ${tokenNumber} سپابیس ڈیٹا بیس میں محفوظ ہو گیا!`
-                  : `Token ${tokenNumber} saved to Supabase database!`
-              );
-            }
-          });
-      }
 
-      return newApt;
+      return { appointment: newApt, savedToSupabase: true };
     },
     [
       appointments,
@@ -595,9 +596,43 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           activity: `Token ${target.tokenNumber} marked ${status}`,
           status: status === "Completed" ? "Completed" : status === "Cancelled" ? "Alert" : "Scheduled",
         });
+
+        const supabase = getSupabaseClient(
+          serverConfig.supabaseUrl,
+          serverConfig.supabasePublishableKey
+        );
+        if (supabase && UUID_REGEX.test(id)) {
+          void supabase
+            .from("appointments")
+            .update({ status })
+            .eq("id", id)
+            .then(({ error }) => {
+              if (error) {
+                console.warn("[Supabase appointments update]", error.message);
+                showToast(
+                  language === "ur"
+                    ? `اسٹیٹس صرف مقامی طور پر بدلا۔ Supabase اپ ڈیٹ کے لیے ایڈمن لاگ ان درکار ہے۔`
+                    : `Status changed locally only. Supabase update requires authenticated admin access.`
+                );
+              }
+            });
+        } else {
+          showToast(
+            language === "ur"
+              ? `ٹوکن ${target.tokenNumber} کا اسٹیٹس صرف مقامی اسکرین پر بدلا ہے (Supabase میں اپ ڈیٹ نہیں ہوا)۔`
+              : `Token ${target.tokenNumber} status updated locally only (not synced to Supabase).`
+          );
+        }
       }
     },
-    [pushActivity, pushNotification]
+    [
+      language,
+      pushActivity,
+      pushNotification,
+      serverConfig.supabasePublishableKey,
+      serverConfig.supabaseUrl,
+      showToast,
+    ]
   );
 
   const callNextQueueToken = useCallback(

@@ -32,6 +32,7 @@ export const BookingModal: React.FC = () => {
   const [visitType, setVisitType] = useState<VisitType>("General Consultation");
   const [notes, setNotes] = useState("");
   const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const [confirmedApt, setConfirmedApt] = useState<Appointment | null>(null);
 
   useEffect(() => {
@@ -57,7 +58,7 @@ export const BookingModal: React.FC = () => {
     setError("");
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!patientName.trim() || phone.trim().length < 7 || !date || !preferredTime) {
       setError(t.booking.validationError);
@@ -68,16 +69,25 @@ export const BookingModal: React.FC = () => {
       return;
     }
     setError("");
-    const created = bookAppointment({
-      patientName,
-      phone,
-      patientEmail: patientEmail.trim() || undefined,
-      date,
-      preferredTime,
-      visitType,
-      notes,
-    });
-    setConfirmedApt(created);
+    setSubmitting(true);
+    try {
+      const result = await bookAppointment({
+        patientName,
+        phone,
+        patientEmail: patientEmail.trim() || undefined,
+        date,
+        preferredTime,
+        visitType,
+        notes,
+      });
+      if (result.savedToSupabase && result.appointment) {
+        setConfirmedApt(result.appointment);
+      } else {
+        setError(result.error || t.booking.validationError);
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -334,9 +344,10 @@ export const BookingModal: React.FC = () => {
               </button>
               <button
                 type="submit"
-                className="rounded-lg px-5 py-2 text-sm font-semibold theme-btn-primary"
+                disabled={submitting}
+                className="rounded-lg px-5 py-2 text-sm font-semibold theme-btn-primary disabled:opacity-60"
               >
-                {t.booking.submit}
+                {submitting ? "..." : t.booking.submit}
               </button>
             </div>
           </form>

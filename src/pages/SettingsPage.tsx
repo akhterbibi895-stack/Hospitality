@@ -839,6 +839,21 @@ export const SettingsPage: React.FC = () => {
           </span>
         </div>
 
+        {!serverConfig.supabaseConfigured && (
+          <div
+            className="rounded-xl border p-3.5 text-xs sm:text-sm font-medium"
+            style={{
+              backgroundColor: "var(--warning-soft)",
+              borderColor: "color-mix(in srgb, var(--warning) 30%, transparent)",
+              color: "var(--warning)",
+            }}
+          >
+            {isUr
+              ? "یہ ویب سائٹ ابھی Supabase سے منسلک نہیں ہے۔ GitHub repo میں Settings → Secrets and variables → Actions میں VITE_SUPABASE_URL اور VITE_SUPABASE_ANON_KEY شامل کر کے دوبارہ deploy کریں۔"
+              : "Supabase is not configured in this build. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in GitHub Settings → Secrets and variables → Actions and redeploy."}
+          </div>
+        )}
+
         <div className="text-sm text-[var(--text-muted)] space-y-2">
           <p className="font-semibold text-[var(--text)]">{t.settings.remainingSteps}:</p>
           <ol className="list-decimal ps-5 space-y-1.5 text-xs sm:text-sm">

@@ -61,9 +61,10 @@ export const HomePage: React.FC = () => {
   const [quickEmail, setQuickEmail] = useState("");
   const [quickSlot, setQuickSlot] = useState("Morning (9 AM - 11 AM)");
   const [quickType, setQuickType] = useState("General Consultation");
+  const [quickSubmitting, setQuickSubmitting] = useState(false);
   const [lastToken, setLastToken] = useState<string | null>(null);
 
-  const handleQuickToken = (e: React.FormEvent) => {
+  const handleQuickToken = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickName.trim() || quickPhone.trim().length < 7) {
       showToast(
@@ -81,23 +82,25 @@ export const HomePage: React.FC = () => {
       );
       return;
     }
-    const created = bookAppointment({
-      patientName: quickName,
-      phone: quickPhone,
-      patientEmail: quickEmail.trim() || undefined,
-      date: getTodayISO(),
-      preferredTime: quickSlot,
-      visitType: quickType,
-    });
-    setLastToken(created.tokenNumber);
-    setQuickName("");
-    setQuickPhone("");
-    setQuickEmail("");
-    showToast(
-      isUr
-        ? `ٹوکن ${created.tokenNumber} کنفرم ہو گیا!`
-        : `Token ${created.tokenNumber} generated for ${created.patientName}!`
-    );
+    setQuickSubmitting(true);
+    try {
+      const result = await bookAppointment({
+        patientName: quickName,
+        phone: quickPhone,
+        patientEmail: quickEmail.trim() || undefined,
+        date: getTodayISO(),
+        preferredTime: quickSlot,
+        visitType: quickType,
+      });
+      if (result.savedToSupabase && result.appointment) {
+        setLastToken(result.appointment.tokenNumber);
+        setQuickName("");
+        setQuickPhone("");
+        setQuickEmail("");
+      }
+    } finally {
+      setQuickSubmitting(false);
+    }
   };
 
   const approvedReviews = reviews.filter((r) => r.status === "Approved").slice(0, 3);
@@ -675,9 +678,10 @@ export const HomePage: React.FC = () => {
             </select>
             <button
               type="submit"
-              className="sm:col-span-2 lg:col-span-2 rounded-lg px-4 py-2.5 text-sm font-semibold whitespace-nowrap theme-btn-primary"
+              disabled={quickSubmitting}
+              className="sm:col-span-2 lg:col-span-2 rounded-lg px-4 py-2.5 text-sm font-semibold whitespace-nowrap theme-btn-primary disabled:opacity-60"
             >
-              {isUr ? "ٹوکن حاصل کریں" : "Get Token Now"}
+              {quickSubmitting ? "..." : isUr ? "ٹوکن حاصل کریں" : "Get Token Now"}
             </button>
           </form>
 
@@ -685,8 +689,8 @@ export const HomePage: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold pt-1" style={{ color: "var(--success)" }}>
               <span>
                 {isUr
-                  ? `آپ کا ٹوکن ${lastToken} جاری ہو چکا ہے۔`
-                  : `Token ${lastToken} confirmed!`}
+                  ? `آپ کا ٹوکن ${lastToken} Supabase میں محفوظ ہو گیا (Pending)۔`
+                  : `Token ${lastToken} saved to Supabase (Pending)!`}
               </span>
               <button
                 type="button"
