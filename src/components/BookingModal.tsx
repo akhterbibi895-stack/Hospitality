@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import { CalendarCheck, CheckCircle2, X } from "lucide-react";
 import { useClinic } from "../context/ClinicContext";
 import type { Appointment, VisitType } from "../types/clinic";
-import { getTodayISO } from "../utils/clinicLogic";
+import { getTodayISO, isValidOptionalEmail } from "../utils/clinicLogic";
 import { StatusText } from "./StatusText";
 
 const VISIT_TYPES: VisitType[] = [
@@ -26,6 +26,7 @@ export const BookingModal: React.FC = () => {
 
   const [patientName, setPatientName] = useState("");
   const [phone, setPhone] = useState("");
+  const [patientEmail, setPatientEmail] = useState("");
   const [date, setDate] = useState(getTodayISO());
   const [preferredTime, setPreferredTime] = useState("10:30");
   const [visitType, setVisitType] = useState<VisitType>("General Consultation");
@@ -37,6 +38,7 @@ export const BookingModal: React.FC = () => {
     if (bookingModalOpen && user?.role === "patient") {
       setPatientName((prev) => prev || user.name);
       setPhone((prev) => prev || user.phone);
+      setPatientEmail((prev) => prev || user.email || "");
     }
   }, [bookingModalOpen, user]);
 
@@ -61,10 +63,15 @@ export const BookingModal: React.FC = () => {
       setError(t.booking.validationError);
       return;
     }
+    if (!isValidOptionalEmail(patientEmail)) {
+      setError(t.booking.invalidEmail);
+      return;
+    }
     setError("");
     const created = bookAppointment({
       patientName,
       phone,
+      patientEmail: patientEmail.trim() || undefined,
       date,
       preferredTime,
       visitType,
@@ -134,6 +141,12 @@ export const BookingModal: React.FC = () => {
                 <span className="text-[var(--text-muted)]">{t.booking.patientName}</span>
                 <span className="font-medium">{confirmedApt.patientName}</span>
               </div>
+              {confirmedApt.patientEmail && (
+                <div className="flex items-center justify-between text-sm gap-2">
+                  <span className="text-[var(--text-muted)]">{t.booking.patientEmail}</span>
+                  <span className="font-mono-num text-xs break-all">{confirmedApt.patientEmail}</span>
+                </div>
+              )}
               <div className="flex items-center justify-between text-sm">
                 <span className="text-[var(--text-muted)]">{t.booking.preferredDate}</span>
                 <span className="font-mono-num">
@@ -168,7 +181,7 @@ export const BookingModal: React.FC = () => {
             </div>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+          <form onSubmit={handleSubmit} noValidate className="mt-4 space-y-4">
             {error && (
               <div
                 className="rounded-lg p-3 text-xs font-medium"
@@ -214,6 +227,26 @@ export const BookingModal: React.FC = () => {
               </div>
 
               <div>
+                <label htmlFor="booking-patient-email" className="block text-xs font-semibold mb-1">
+                  {t.booking.patientEmail}
+                </label>
+                <input
+                  id="booking-patient-email"
+                  type="email"
+                  value={patientEmail}
+                  onChange={(e) => setPatientEmail(e.target.value)}
+                  placeholder={t.booking.emailPlaceholder}
+                  autoComplete="email"
+                  className="w-full rounded-lg border px-3 py-2 text-sm"
+                  style={{
+                    backgroundColor: "var(--surface)",
+                    borderColor: "var(--border-strong)",
+                    color: "var(--text)",
+                  }}
+                />
+              </div>
+
+              <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold mb-1">{t.booking.visitType}</label>
                 <select
                   value={visitType}

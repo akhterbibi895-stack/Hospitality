@@ -39,6 +39,7 @@ create table if not exists public.appointments (
   patient_id uuid references public.profiles(id) on delete set null,
   patient_name text not null,
   phone text not null,
+  patient_email text,
   appointment_date date not null,
   preferred_time text not null,
   visit_type text not null,

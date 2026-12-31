@@ -99,6 +99,7 @@ interface ClinicContextValue {
   bookAppointment: (input: {
     patientName: string;
     phone: string;
+    patientEmail?: string;
     date: string;
     preferredTime: string;
     visitType: VisitType | string;
@@ -421,6 +422,7 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     (input: {
       patientName: string;
       phone: string;
+      patientEmail?: string;
       date: string;
       preferredTime: string;
       visitType: VisitType | string;
@@ -432,12 +434,14 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ? user.id
           : `NV-${Math.floor(10300 + Math.random() * 89000)}`;
       const aptFee = clinicSettings.consultationFee || 500;
+      const normalizedEmail = (input.patientEmail || "").trim().toLowerCase();
       const newApt: Appointment = {
         id: `apt-${Date.now()}`,
         tokenNumber,
         patientId,
         patientName: input.patientName.trim(),
         phone: input.phone.trim(),
+        patientEmail: normalizedEmail || undefined,
         date: input.date,
         preferredTime: input.preferredTime,
         visitType: input.visitType,
@@ -505,6 +509,7 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             patient_id: supabasePatientId,
             patient_name: newApt.patientName,
             phone: newApt.phone,
+            patient_email: newApt.patientEmail || null,
             appointment_date: newApt.date,
             preferred_time: newApt.preferredTime,
             visit_type: String(newApt.visitType),

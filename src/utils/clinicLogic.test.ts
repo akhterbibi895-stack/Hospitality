@@ -6,6 +6,7 @@ import {
   sanitizeUrl,
   buildWhatsAppUrl,
   buildPhoneUrl,
+  isValidOptionalEmail,
   filterAppointmentsByDate,
   computeAdminSummary,
   buildAppointmentsLineData,
@@ -197,4 +198,14 @@ test("computeReviewSummary, chart builders, pagination, isolation, and queue wor
   const queue = computeQueueSnapshot(sampleApts, "2026-12-29");
   assert.equal(queue.current?.tokenNumber, "A-2");
   assert.equal(queue.waiting.length, 1);
+});
+
+test("isValidOptionalEmail allows blank and valid emails and rejects invalid formats", () => {
+  assert.equal(isValidOptionalEmail(""), true);
+  assert.equal(isValidOptionalEmail("   "), true);
+  assert.equal(isValidOptionalEmail("patient@example.com"), true);
+  assert.equal(isValidOptionalEmail("ali.khan+1@clinic.pk"), true);
+  assert.equal(isValidOptionalEmail("not-an-email"), false);
+  assert.equal(isValidOptionalEmail("missing@domain"), false);
+  assert.equal(isValidOptionalEmail("bad @example.com"), false);
 });

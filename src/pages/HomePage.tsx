@@ -23,7 +23,13 @@ import {
   SERVICE_CONSULT_ROOM_URL,
   SERVICE_PHARMACY_URL,
 } from "../data/seedData";
-import { buildPhoneUrl, buildWhatsAppUrl, getTodayISO, sanitizeUrl } from "../utils/clinicLogic";
+import {
+  buildPhoneUrl,
+  buildWhatsAppUrl,
+  getTodayISO,
+  isValidOptionalEmail,
+  sanitizeUrl,
+} from "../utils/clinicLogic";
 
 export const HomePage: React.FC = () => {
   const {
@@ -52,6 +58,7 @@ export const HomePage: React.FC = () => {
   // Quick Token Booking form state
   const [quickName, setQuickName] = useState("");
   const [quickPhone, setQuickPhone] = useState("");
+  const [quickEmail, setQuickEmail] = useState("");
   const [quickSlot, setQuickSlot] = useState("Morning (9 AM - 11 AM)");
   const [quickType, setQuickType] = useState("General Consultation");
   const [lastToken, setLastToken] = useState<string | null>(null);
@@ -66,9 +73,18 @@ export const HomePage: React.FC = () => {
       );
       return;
     }
+    if (!isValidOptionalEmail(quickEmail)) {
+      showToast(
+        isUr
+          ? "براہ کرم درست ای میل لکھیں یا اس خانے کو خالی چھوڑ دیں۔"
+          : "Please enter a valid email address or leave it empty."
+      );
+      return;
+    }
     const created = bookAppointment({
       patientName: quickName,
       phone: quickPhone,
+      patientEmail: quickEmail.trim() || undefined,
       date: getTodayISO(),
       preferredTime: quickSlot,
       visitType: quickType,
@@ -76,6 +92,7 @@ export const HomePage: React.FC = () => {
     setLastToken(created.tokenNumber);
     setQuickName("");
     setQuickPhone("");
+    setQuickEmail("");
     showToast(
       isUr
         ? `ٹوکن ${created.tokenNumber} کنفرم ہو گیا!`
@@ -601,7 +618,8 @@ export const HomePage: React.FC = () => {
 
           <form
             onSubmit={handleQuickToken}
-            className="grid grid-cols-1 md:grid-cols-12 gap-3"
+            noValidate
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3"
           >
             <input
               type="text"
@@ -609,7 +627,7 @@ export const HomePage: React.FC = () => {
               onChange={(e) => setQuickName(e.target.value)}
               placeholder={isUr ? "مریض کا نام" : "Patient Name"}
               aria-label={isUr ? "مریض کا نام" : "Patient Name"}
-              className="md:col-span-3 rounded-lg border px-3 py-2.5 text-sm text-[var(--text)]"
+              className="lg:col-span-2 rounded-lg border px-3 py-2.5 text-sm text-[var(--text)]"
               style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
             />
             <input
@@ -618,14 +636,24 @@ export const HomePage: React.FC = () => {
               onChange={(e) => setQuickPhone(e.target.value)}
               placeholder={isUr ? `موبائل (${clinicSettings.phone})` : `Mobile (${clinicSettings.phone})`}
               aria-label={isUr ? "موبائل نمبر" : "Mobile number"}
-              className="md:col-span-2 rounded-lg border px-3 py-2.5 text-sm text-[var(--text)] font-mono-num"
+              className="lg:col-span-2 rounded-lg border px-3 py-2.5 text-sm text-[var(--text)] font-mono-num"
+              style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+            />
+            <input
+              type="email"
+              value={quickEmail}
+              onChange={(e) => setQuickEmail(e.target.value)}
+              placeholder={isUr ? "ای میل (اختیاری)" : "Email (Optional)"}
+              aria-label={isUr ? "مریض کی ای میل (اختیاری)" : "Patient Email (Optional)"}
+              autoComplete="email"
+              className="lg:col-span-2 rounded-lg border px-3 py-2.5 text-sm text-[var(--text)]"
               style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
             />
             <select
               value={quickSlot}
               onChange={(e) => setQuickSlot(e.target.value)}
               aria-label={isUr ? "وقت کا انتخاب" : "Time slot"}
-              className="md:col-span-2 rounded-lg border px-3 py-2.5 text-sm text-[var(--text)]"
+              className="lg:col-span-2 rounded-lg border px-3 py-2.5 text-sm text-[var(--text)]"
               style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
             >
               <option value="Morning (9 AM - 11 AM)">Morning (9 AM - 11 AM)</option>
@@ -637,7 +665,7 @@ export const HomePage: React.FC = () => {
               value={quickType}
               onChange={(e) => setQuickType(e.target.value)}
               aria-label={isUr ? "معائنہ کی قسم" : "Visit type"}
-              className="md:col-span-3 rounded-lg border px-3 py-2.5 text-sm text-[var(--text)]"
+              className="lg:col-span-2 rounded-lg border px-3 py-2.5 text-sm text-[var(--text)]"
               style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
             >
               <option value="General Consultation">General Consultation</option>
@@ -647,7 +675,7 @@ export const HomePage: React.FC = () => {
             </select>
             <button
               type="submit"
-              className="md:col-span-2 rounded-lg px-4 py-2.5 text-sm font-semibold whitespace-nowrap theme-btn-primary"
+              className="sm:col-span-2 lg:col-span-2 rounded-lg px-4 py-2.5 text-sm font-semibold whitespace-nowrap theme-btn-primary"
             >
               {isUr ? "ٹوکن حاصل کریں" : "Get Token Now"}
             </button>

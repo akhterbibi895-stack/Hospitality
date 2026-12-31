@@ -83,6 +83,15 @@ export function buildPhoneUrl(phone: string): string {
 }
 
 /**
+ * Returns true if the email string is empty (optional) or matches a valid email format.
+ */
+export function isValidOptionalEmail(raw: string): boolean {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return true;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed);
+}
+
+/**
  * Returns today's date in YYYY-MM-DD local format.
  */
 export function getTodayISO(referenceDate: Date = new Date()): string {

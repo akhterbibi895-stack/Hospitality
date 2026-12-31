@@ -154,6 +154,8 @@ export interface TranslationDict {
     subtitle: string;
     patientName: string;
     phoneNumber: string;
+    patientEmail: string;
+    emailPlaceholder: string;
     preferredDate: string;
     preferredTime: string;
     visitType: string;
@@ -165,6 +167,7 @@ export interface TranslationDict {
     statusLabel: string;
     bookAnother: string;
     validationError: string;
+    invalidEmail: string;
   };
   dashboard: {
     adminTitle: string;
@@ -459,6 +462,8 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       subtitle: "Reserve your visit and receive an instant queue token number.",
       patientName: "Patient Name",
       phoneNumber: "Phone Number",
+      patientEmail: "Patient Email (Optional)",
+      emailPlaceholder: "e.g. patient@example.com",
       preferredDate: "Preferred Date",
       preferredTime: "Preferred Time",
       visitType: "Visit Type",
@@ -470,6 +475,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       statusLabel: "Booking Status",
       bookAnother: "Book Another Visit",
       validationError: "Please fill in patient name, valid phone number, date, and time.",
+      invalidEmail: "Please enter a valid email address or leave it empty.",
     },
     dashboard: {
       adminTitle: "Admin Dashboard",
@@ -775,6 +781,8 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       subtitle: "اپنا وزٹ محفوظ کریں اور فوری ٹوکن نمبر حاصل کریں۔",
       patientName: "مریض کا نام",
       phoneNumber: "فون نمبر",
+      patientEmail: "مریض کی ای میل (اختیاری)",
+      emailPlaceholder: "مثال: patient@example.com",
       preferredDate: "پسندیدہ تاریخ",
       preferredTime: "پسندیدہ وقت",
       visitType: "معائنہ کی قسم",
@@ -786,6 +794,7 @@ export const TRANSLATIONS: Record<Language, TranslationDict> = {
       statusLabel: "بکنگ کی حیثیت",
       bookAnother: "نئی اپائنٹمنٹ بک کریں",
       validationError: "براہ کرم مریض کا نام، درست فون نمبر، تاریخ اور وقت درج کریں۔",
+      invalidEmail: "براہ کرم درست ای میل لکھیں یا اس خانے کو خالی چھوڑ دیں۔",
     },
     dashboard: {
       adminTitle: "ایڈمن ڈیش بورڈ",

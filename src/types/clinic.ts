@@ -92,6 +92,7 @@ export interface Appointment {
   patientId: string;
   patientName: string;
   phone: string;
+  patientEmail?: string;
   date: string; // YYYY-MM-DD
   preferredTime: string;
   visitType: VisitType | string;
