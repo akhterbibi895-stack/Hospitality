@@ -24,6 +24,7 @@ import { useClinic } from "../context/ClinicContext";
 import { ClinicLogo } from "../components/ClinicLogo";
 import { DEFAULT_DOCTOR_PHOTO_URL } from "../data/seedData";
 import { sanitizeUrl } from "../utils/clinicLogic";
+import { getSupabaseClient } from "../lib/supabase";
 
 export const AuthPage: React.FC = () => {
   const {
@@ -37,6 +38,7 @@ export const AuthPage: React.FC = () => {
     logout,
     serverConfig,
     refreshServerConfig,
+    refreshAppointments,
     setActivePage,
     clinicSettings,
     showToast,
@@ -76,6 +78,91 @@ export const AuthPage: React.FC = () => {
     setInfoMsg(null);
     setLoading(true);
     try {
+      const supabase = getSupabaseClient(
+        serverConfig.supabaseUrl,
+        serverConfig.supabasePublishableKey
+      );
+      if (supabase) {
+        const cleanEmail = email.trim();
+        if (!cleanEmail) {
+          setErrorMsg(
+            isUr
+              ? "براہ کرم اپنا Supabase ای میل درج کریں۔"
+              : "Please enter your Supabase email address."
+          );
+          return;
+        }
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: cleanEmail,
+          password,
+        });
+        if (error || !data.session || !data.user) {
+          setErrorMsg(error?.message || "Supabase sign in failed.");
+          return;
+        }
+
+        const { data: profile, error: profileError } = await supabase
+          .from("profiles")
+          .select("id, full_name, email, phone, role, age, gender, address, blood_group")
+          .eq("id", data.user.id)
+          .maybeSingle();
+
+        if (profileError) {
+          const missingProfiles =
+            profileError.code === "PGRST205" ||
+            profileError.code === "42P01" ||
+            profileError.message.toLowerCase().includes("could not find the table");
+          if (loginRole === "admin") {
+            await supabase.auth.signOut();
+            setErrorMsg(
+              missingProfiles
+                ? isUr
+                  ? "Supabase میں public.profiles ٹیبل موجود نہیں ہے۔ ایڈمن رسائی کے لیے پہلے supabase/schema.sql کا profiles اور is_admin() حصہ چلائیں۔"
+                  : "Table public.profiles was not found in Supabase. Run the profiles + is_admin() SQL in Supabase SQL Editor and set role = 'admin' for this account."
+                : `Could not verify admin role: ${profileError.message}`
+            );
+            return;
+          }
+        }
+
+        const verifiedRole: "admin" | "patient" =
+          profile && profile.role === "admin" ? "admin" : "patient";
+
+        if (loginRole === "admin" && verifiedRole !== "admin") {
+          await supabase.auth.signOut();
+          setErrorMsg(
+            isUr
+              ? "یہ اکاؤنٹ ایڈمن نہیں ہے۔ public.profiles میں اس صارف کا role = 'admin' سیٹ کریں۔"
+              : "This account does not have role = 'admin' in public.profiles. Promote it in Supabase first."
+          );
+          return;
+        }
+
+        const meta = data.user.user_metadata || {};
+        const nextUser = {
+          id: data.user.id,
+          name: String(
+            profile?.full_name || meta.full_name || cleanEmail.split("@")[0] || "Clinic User"
+          ),
+          email: String(profile?.email || data.user.email || cleanEmail),
+          phone: String(profile?.phone || meta.phone || ""),
+          role: verifiedRole,
+          age: typeof profile?.age === "number" ? profile.age : undefined,
+          gender: profile?.gender ? String(profile.gender) : undefined,
+          address: profile?.address ? String(profile.address) : undefined,
+          bloodGroup: profile?.blood_group ? String(profile.blood_group) : undefined,
+        };
+        setAuthSession(data.session.access_token, nextUser);
+        await refreshAppointments();
+        showToast(
+          isUr
+            ? `${nextUser.name} کے طور پر Supabase میں سائن ان ہو گیا`
+            : `Signed in to Supabase as ${nextUser.name}`
+        );
+        setActivePage("dashboard");
+        return;
+      }
+
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -84,7 +171,6 @@ export const AuthPage: React.FC = () => {
       const data = await res.json();
       if (!res.ok) {
         setErrorMsg(data.error || "Sign in failed.");
-        setLoading(false);
         return;
       }
       setAuthSession(data.token, data.user);
@@ -145,6 +231,69 @@ export const AuthPage: React.FC = () => {
       email.trim() || `${phone.replace(/[^\d]/g, "") || "patient"}@patient.naveedclinic.local`;
     setLoading(true);
     try {
+      const supabase = getSupabaseClient(
+        serverConfig.supabaseUrl,
+        serverConfig.supabasePublishableKey
+      );
+      if (supabase) {
+        const { data, error } = await supabase.auth.signUp({
+          email: finalEmail,
+          password: password || "Patient@123",
+          options: {
+            data: {
+              full_name: name.trim(),
+              phone: phone.trim(),
+              age: age ? Number(age) : undefined,
+              gender,
+              address: address.trim(),
+              blood_group: bloodGroup,
+            },
+          },
+        });
+        if (error) {
+          setErrorMsg(error.message);
+          return;
+        }
+        if (data.session && data.user) {
+          await supabase.from("profiles").upsert({
+            id: data.user.id,
+            full_name: name.trim(),
+            email: finalEmail,
+            phone: phone.trim(),
+            role: "patient",
+            age: age ? Number(age) : null,
+            gender: gender || null,
+            address: address.trim(),
+            blood_group: bloodGroup || null,
+          });
+          setAuthSession(data.session.access_token, {
+            id: data.user.id,
+            name: name.trim(),
+            email: finalEmail,
+            phone: phone.trim(),
+            role: "patient",
+            age: age ? Number(age) : undefined,
+            gender,
+            address: address.trim(),
+            bloodGroup,
+            cnic,
+            dob,
+          });
+          showToast(
+            isUr ? "مریض اکاؤنٹ بن گیا!" : `Patient account created for ${name.trim()}!`
+          );
+          setActivePage("dashboard");
+          return;
+        }
+        setAuthMode("patient-login");
+        setInfoMsg(
+          isUr
+            ? "اکاؤنٹ بن گیا ہے۔ اگر ای میل تصدیق آن ہے تو ای میل چیک کر کے لاگ ان کریں۔"
+            : "Account created! Please verify your email (if enabled in Supabase) and sign in."
+        );
+        return;
+      }
+
       const res = await fetch("/api/auth/signup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -162,7 +311,6 @@ export const AuthPage: React.FC = () => {
       const data = await res.json();
       if (!res.ok) {
         setErrorMsg(data.error || "Unable to create account.");
-        setLoading(false);
         return;
       }
       setAuthSession(data.token, { ...data.user, cnic, dob });
@@ -183,6 +331,24 @@ export const AuthPage: React.FC = () => {
     setInfoMsg(null);
     setLoading(true);
     try {
+      const supabase = getSupabaseClient(
+        serverConfig.supabaseUrl,
+        serverConfig.supabasePublishableKey
+      );
+      if (supabase) {
+        const { error } = await supabase.auth.resetPasswordForEmail(email.trim());
+        if (error) {
+          setErrorMsg(error.message);
+        } else {
+          setInfoMsg(
+            isUr
+              ? "پاس ورڈ ری سیٹ لنک آپ کے ای میل پر بھیج دیا گیا ہے۔"
+              : "Password reset link sent to your email address."
+          );
+        }
+        return;
+      }
+
       const res = await fetch("/api/auth/forgot-password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -608,9 +774,12 @@ export const AuthPage: React.FC = () => {
     );
   }
 
-  // LOGIN / ADMIN / FORGOT PASSWORD — Matching attached "Welcome to Naveed Clinic Gunjial" split layout
+  // When Supabase is configured, always show the real Email + Password login form for Admins.
   const needsAdminSetup =
-    loginRole === "admin" && !serverConfig.adminEnvConfigured && !serverConfig.adminClaimed;
+    !serverConfig.supabaseConfigured &&
+    loginRole === "admin" &&
+    !serverConfig.adminEnvConfigured &&
+    !serverConfig.adminClaimed;
 
   return (
     <div

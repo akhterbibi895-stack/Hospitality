@@ -23,6 +23,9 @@ import type {
   UserProfile,
   VisitLogEntry,
   VisitType,
+  WeeklyProgressReport,
+  WeeklyReportApprovalStatus,
+  WeeklyReportDeliveryStatus,
 } from "../types/clinic";
 import {
   DEMO_PATIENTS,
@@ -37,7 +40,12 @@ import {
   createInitialNotifications,
 } from "../data/seedData";
 import { TRANSLATIONS, type TranslationDict } from "../data/translations";
-import { generateNextReceiptNumber, generateNextToken, getTodayISO } from "../utils/clinicLogic";
+import {
+  generateNextReceiptNumber,
+  generateNextToken,
+  getTodayISO,
+  isValidOptionalEmail,
+} from "../utils/clinicLogic";
 import { getSupabaseClient } from "../lib/supabase";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -89,6 +97,8 @@ interface ClinicContextValue {
   logout: () => Promise<void>;
   serverConfig: ServerConfigStatus;
   refreshServerConfig: () => Promise<void>;
+  supabaseAuthenticated: boolean;
+  supabaseAuthEmail: string | null;
   clinicSettings: ClinicSettings;
   updateClinicSettings: (next: ClinicSettings) => void;
   resetClinicDefaults: () => void;
@@ -96,6 +106,10 @@ interface ClinicContextValue {
   selectedPatientId: string;
   setSelectedPatientId: (id: string) => void;
   appointments: Appointment[];
+  appointmentsLoading: boolean;
+  appointmentsSyncError: string | null;
+  appointmentsFromSupabase: boolean;
+  refreshAppointments: () => Promise<void>;
   bookAppointment: (input: {
     patientName: string;
     phone: string;
@@ -142,6 +156,26 @@ interface ClinicContextValue {
   markAllNotificationsRead: () => void;
   runFeeReminders: () => number;
   generateWeeklyReports: () => number;
+  weeklyReports: WeeklyProgressReport[];
+  weeklyReportsLoading: boolean;
+  weeklyReportsSyncError: string | null;
+  weeklyReportsLoaded: boolean;
+  refreshWeeklyReports: () => Promise<void>;
+  createWeeklyReport: (input: {
+    appointmentId?: string;
+    patientId?: string;
+    patientName: string;
+    phone?: string;
+    patientEmail?: string;
+    weekStart: string;
+    weekEnd: string;
+    summary: string;
+    notes?: string;
+  }) => Promise<{ report: WeeklyProgressReport | null; error?: string }>;
+  updateWeeklyReportApproval: (
+    id: string,
+    status: "Approved" | "Rejected"
+  ) => Promise<{ ok: boolean; error?: string }>;
   visitLogs: VisitLogEntry[];
   labReports: LabReport[];
   addLabReport: (input: { patientId: string; title: string; summary: string; fileName: string }) => LabReport;
@@ -197,6 +231,8 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   // Auth token stays strictly in React memory (never localStorage).
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [supabaseAuthenticated, setSupabaseAuthenticated] = useState<boolean>(false);
+  const [supabaseAuthEmail, setSupabaseAuthEmail] = useState<string | null>(null);
 
   const [serverConfig, setServerConfig] = useState<ServerConfigStatus>(() => {
     const viteUrl = (import.meta.env.VITE_SUPABASE_URL || "").trim();
@@ -242,6 +278,9 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [patients] = useState<PatientSummary[]>(DEMO_PATIENTS);
   const [selectedPatientId, setSelectedPatientId] = useState<string>("NV-10241");
   const [appointments, setAppointments] = useState<Appointment[]>(() => createDemoAppointments());
+  const [appointmentsLoading, setAppointmentsLoading] = useState<boolean>(false);
+  const [appointmentsSyncError, setAppointmentsSyncError] = useState<string | null>(null);
+  const [appointmentsFromSupabase, setAppointmentsFromSupabase] = useState<boolean>(false);
   const [reviews, setReviews] = useState<ClinicReview[]>(() => createDemoReviews());
   const [homeVisits, setHomeVisits] = useState<HomeVisitRequest[]>(() => createDemoHomeVisits());
   const [feeRecords, setFeeRecords] = useState<FeeRecord[]>(() => createDemoFeeRecords());
@@ -250,6 +289,10 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
   const [visitLogs] = useState<VisitLogEntry[]>(() => createDemoVisitLogs());
   const [labReports, setLabReports] = useState<LabReport[]>(() => createDemoLabReports());
+  const [weeklyReports, setWeeklyReports] = useState<WeeklyProgressReport[]>([]);
+  const [weeklyReportsLoading, setWeeklyReportsLoading] = useState<boolean>(false);
+  const [weeklyReportsSyncError, setWeeklyReportsSyncError] = useState<string | null>(null);
+  const [weeklyReportsLoaded, setWeeklyReportsLoaded] = useState<boolean>(false);
   const [savedAiChecks, setSavedAiChecks] = useState<SavedAiCheck[]>([]);
   const [activityFeed, setActivityFeed] = useState<ActivityFeedItem[]>(INITIAL_ACTIVITY_FEED);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -310,6 +353,228 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     refreshServerConfig();
   }, [refreshServerConfig]);
 
+  const refreshAppointments = useCallback(async () => {
+    const supabase = getSupabaseClient(
+      serverConfig.supabaseUrl,
+      serverConfig.supabasePublishableKey
+    );
+    if (!supabase) {
+      setAppointmentsFromSupabase(false);
+      setAppointmentsSyncError(
+        language === "ur"
+          ? "Supabase کنیکٹ نہیں ہے۔"
+          : "Supabase is not configured."
+      );
+      return;
+    }
+
+    setAppointmentsLoading(true);
+    setAppointmentsSyncError(null);
+    try {
+      let authUserId: string | null = null;
+      try {
+        const { data: authData } = await supabase.auth.getUser();
+        authUserId = authData?.user?.id || null;
+      } catch {
+        authUserId = null;
+      }
+
+      let isPatientScoped = false;
+      if (authUserId) {
+        let isAdminUser = user?.id === authUserId && user.role === "admin";
+        if (!isAdminUser) {
+          const { data: profile } = await supabase
+            .from("profiles")
+            .select("role")
+            .eq("id", authUserId)
+            .maybeSingle();
+          isAdminUser = profile?.role === "admin";
+        }
+        isPatientScoped = !isAdminUser;
+      }
+
+      let query = supabase
+        .from("appointments")
+        .select(
+          "id, token_number, patient_id, patient_name, phone, patient_email, appointment_date, preferred_time, visit_type, fee, status, notes, created_at"
+        )
+        .order("created_at", { ascending: false })
+        .limit(100);
+
+      if (isPatientScoped && authUserId) {
+        query = query.eq("patient_id", authUserId);
+      }
+
+      const { data, error } = await query;
+
+      if (error) {
+        console.warn("[Supabase appointments select]", error.message);
+        if (isPatientScoped) {
+          setAppointments([]);
+        }
+        setAppointmentsFromSupabase(false);
+        setAppointmentsSyncError(error.message);
+        return;
+      }
+
+      const validStatuses: AppointmentStatus[] = [
+        "Pending",
+        "Confirmed",
+        "Waiting",
+        "Serving",
+        "Completed",
+        "Cancelled",
+      ];
+
+      if (Array.isArray(data) && (data.length > 0 || isPatientScoped)) {
+        const mapped: Appointment[] = data.map((row) => {
+          const rawStatus = String(row.status || "Pending");
+          const status: AppointmentStatus = validStatuses.includes(rawStatus as AppointmentStatus)
+            ? (rawStatus as AppointmentStatus)
+            : "Pending";
+          return {
+            id: String(row.id),
+            tokenNumber: String(row.token_number || "A-1"),
+            patientId: row.patient_id ? String(row.patient_id) : "SUPA-GUEST",
+            patientName: String(row.patient_name || "Patient"),
+            phone: String(row.phone || ""),
+            patientEmail: row.patient_email ? String(row.patient_email) : undefined,
+            date: String(row.appointment_date || getTodayISO()),
+            preferredTime: String(row.preferred_time || ""),
+            visitType: String(row.visit_type || "General Consultation"),
+            fee: Number(row.fee) || clinicSettings.consultationFee || 500,
+            status,
+            notes: row.notes ? String(row.notes) : "",
+            createdAt: row.created_at ? String(row.created_at) : new Date().toISOString(),
+            isDemo: false,
+          };
+        });
+
+        if (isPatientScoped) {
+          setAppointments(mapped);
+        } else {
+          setAppointments((prev) => {
+            const remoteKeys = new Set(
+              mapped.map((m) => `${m.tokenNumber}|${m.date}|${m.phone.trim()}`)
+            );
+            const remoteIds = new Set(mapped.map((m) => m.id));
+            const extraSessionRows = prev.filter(
+              (p) =>
+                !p.isDemo &&
+                !remoteIds.has(p.id) &&
+                !remoteKeys.has(`${p.tokenNumber}|${p.date}|${p.phone.trim()}`)
+            );
+            return [...mapped, ...extraSessionRows];
+          });
+        }
+        setAppointmentsFromSupabase(true);
+      } else {
+        setAppointmentsFromSupabase(false);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to load appointments from Supabase.";
+      console.warn("[Supabase appointments select exception]", msg);
+      setAppointmentsFromSupabase(false);
+      setAppointmentsSyncError(msg);
+    } finally {
+      setAppointmentsLoading(false);
+    }
+  }, [
+    clinicSettings.consultationFee,
+    language,
+    serverConfig.supabasePublishableKey,
+    serverConfig.supabaseUrl,
+    user?.id,
+    user?.role,
+  ]);
+
+  useEffect(() => {
+    void refreshAppointments();
+  }, [refreshAppointments, user?.id, supabaseAuthenticated]);
+
+  // Keep React auth state synced with real Supabase Auth sessions (needed for RLS admin access).
+  useEffect(() => {
+    const supabase = getSupabaseClient(
+      serverConfig.supabaseUrl,
+      serverConfig.supabasePublishableKey
+    );
+    if (!supabase) {
+      setSupabaseAuthenticated(false);
+      setSupabaseAuthEmail(null);
+      return;
+    }
+
+    let cancelled = false;
+    let hadSupabaseSession = false;
+
+    const applySupabaseSession = async (
+      session: { access_token: string; user: { id: string; email?: string | null; user_metadata?: Record<string, unknown> } } | null
+    ) => {
+      if (cancelled) return;
+      if (!session) {
+        setSupabaseAuthenticated(false);
+        setSupabaseAuthEmail(null);
+        if (hadSupabaseSession) {
+          hadSupabaseSession = false;
+          setAuthToken(null);
+          setUser(null);
+        }
+        return;
+      }
+
+      hadSupabaseSession = true;
+      setSupabaseAuthenticated(true);
+      setSupabaseAuthEmail(session.user.email || null);
+
+      const { data: profile, error: profileError } = await supabase
+        .from("profiles")
+        .select("id, full_name, email, phone, role, age, gender, address, blood_group")
+        .eq("id", session.user.id)
+        .maybeSingle();
+
+      if (cancelled) return;
+      if (profileError) {
+        console.warn("[Supabase profiles select]", profileError.message);
+      }
+
+      // Least-privilege: only grant admin UI when public.profiles explicitly confirms role = 'admin'.
+      const verifiedRole: "admin" | "patient" =
+        profile && profile.role === "admin" ? "admin" : "patient";
+
+      const meta = session.user.user_metadata || {};
+      const nextUser: UserProfile = {
+        id: session.user.id,
+        name: String(profile?.full_name || meta.full_name || session.user.email?.split("@")[0] || "Clinic User"),
+        email: String(profile?.email || session.user.email || ""),
+        phone: String(profile?.phone || meta.phone || ""),
+        role: verifiedRole,
+        age: typeof profile?.age === "number" ? profile.age : undefined,
+        gender: profile?.gender ? String(profile.gender) : undefined,
+        address: profile?.address ? String(profile.address) : undefined,
+        bloodGroup: profile?.blood_group ? String(profile.blood_group) : undefined,
+      };
+
+      setAuthToken(session.access_token);
+      setUser(nextUser);
+      if (verifiedRole === "patient") {
+        setSelectedPatientId(nextUser.id);
+      }
+    };
+
+    void supabase.auth.getSession().then(({ data }) => {
+      void applySupabaseSession(data.session);
+    });
+
+    const { data: authSub } = supabase.auth.onAuthStateChange((_event, session) => {
+      void applySupabaseSession(session);
+    });
+
+    return () => {
+      cancelled = true;
+      authSub.subscription.unsubscribe();
+    };
+  }, [serverConfig.supabasePublishableKey, serverConfig.supabaseUrl]);
+
   const setAuthSession = useCallback((token: string | null, nextUser: UserProfile | null) => {
     setAuthToken(token);
     setUser(nextUser);
@@ -319,13 +584,29 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, []);
 
   const loginDemoPatient = useCallback(async (): Promise<boolean> => {
+    if (typeof window !== "undefined" && window.location.hostname.endsWith(".github.io")) {
+      setAuthMode("patient-login");
+      setActivePage("auth");
+      showToast(
+        language === "ur"
+          ? "براہ کرم اپنے مریض اکاؤنٹ سے سائن ان کریں۔"
+          : "Please sign in with your patient account."
+      );
+      return false;
+    }
     try {
       const res = await fetch("/api/auth/demo-patient", { method: "POST" });
-      const data = await res.json();
       if (!res.ok) {
-        showToast(data.error || "Unable to open patient preview.");
+        setAuthMode("patient-login");
+        setActivePage("auth");
+        showToast(
+          language === "ur"
+            ? "براہ کرم اپنے مریض اکاؤنٹ سے سائن ان کریں۔"
+            : "Please sign in with your patient account."
+        );
         return false;
       }
+      const data = await res.json();
       setAuthSession(data.token, data.user);
       setActivePage("dashboard");
       showToast(
@@ -335,21 +616,41 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       );
       return true;
     } catch {
-      showToast("Connection error. Please try again.");
+      setAuthMode("patient-login");
+      setActivePage("auth");
+      showToast(
+        language === "ur"
+          ? "براہ کرم اپنے مریض اکاؤنٹ سے سائن ان کریں۔"
+          : "Please sign in with your patient account."
+      );
       return false;
     }
   }, [language, setAuthSession, showToast]);
 
   const loginDemoAdmin = useCallback(async (): Promise<boolean> => {
+    if (typeof window !== "undefined" && window.location.hostname.endsWith(".github.io")) {
+      setAuthMode("admin-login");
+      setActivePage("auth");
+      showToast(
+        language === "ur"
+          ? "براہ کرم ایڈمن لاگ ان سے سائن ان کریں۔"
+          : "Please sign in via Admin Login."
+      );
+      return false;
+    }
     try {
       const res = await fetch("/api/auth/demo-admin", { method: "POST" });
-      const data = await res.json();
       if (!res.ok) {
-        showToast(data.error || "Please sign in via Admin Login.");
         setAuthMode("admin-login");
         setActivePage("auth");
+        showToast(
+          language === "ur"
+            ? "براہ کرم ایڈمن لاگ ان سے سائن ان کریں۔"
+            : "Please sign in via Admin Login."
+        );
         return false;
       }
+      const data = await res.json();
       setAuthSession(data.token, data.user);
       setActivePage("dashboard");
       showToast(
@@ -359,13 +660,31 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       );
       return true;
     } catch {
-      showToast("Connection error. Please try again.");
+      setAuthMode("admin-login");
+      setActivePage("auth");
+      showToast(
+        language === "ur"
+          ? "براہ کرم ایڈمن لاگ ان سے سائن ان کریں۔"
+          : "Please sign in via Admin Login."
+      );
       return false;
     }
   }, [language, setAuthSession, showToast]);
 
   const logout = useCallback(async () => {
-    if (authToken) {
+    const supabase = getSupabaseClient(
+      serverConfig.supabaseUrl,
+      serverConfig.supabasePublishableKey
+    );
+    if (supabase && supabaseAuthenticated) {
+      try {
+        await supabase.auth.signOut();
+      } catch {
+        // ignore network error on signOut
+      }
+      setSupabaseAuthenticated(false);
+      setSupabaseAuthEmail(null);
+    } else if (authToken) {
       try {
         await fetch("/api/auth/logout", {
           method: "POST",
@@ -377,9 +696,19 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
     setAuthToken(null);
     setUser(null);
+    setAppointments([]);
+    setAppointmentsFromSupabase(false);
+    setAppointmentsSyncError(null);
     setActivePage("home");
     showToast(language === "ur" ? "لاگ آؤٹ مکمل ہو گیا" : "Signed out successfully.");
-  }, [authToken, language, showToast]);
+  }, [
+    authToken,
+    language,
+    serverConfig.supabasePublishableKey,
+    serverConfig.supabaseUrl,
+    showToast,
+    supabaseAuthenticated,
+  ]);
 
   const pushActivity = useCallback((item: Omit<ActivityFeedItem, "id" | "dateTime">) => {
     const now = new Date();
@@ -442,14 +771,22 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       const tokenNumber = generateNextToken(appointments, input.date);
+      let authUserId: string | null = null;
+      try {
+        const { data: authData } = await supabase.auth.getUser();
+        authUserId = authData?.user?.id || null;
+      } catch {
+        authUserId = null;
+      }
+      const supabasePatientId =
+        authUserId && UUID_REGEX.test(authUserId) ? authUserId : null;
       const patientId =
-        user?.role === "patient"
+        supabasePatientId ||
+        (user?.role === "patient"
           ? user.id
-          : `NV-${Math.floor(10300 + Math.random() * 89000)}`;
+          : `NV-${Math.floor(10300 + Math.random() * 89000)}`);
       const aptFee = clinicSettings.consultationFee || 500;
       const normalizedEmail = (input.patientEmail || "").trim().toLowerCase();
-      const supabasePatientId =
-        user?.id && UUID_REGEX.test(user.id) ? user.id : null;
 
       const { error } = await supabase.from("appointments").insert({
         token_number: tokenNumber,
@@ -473,8 +810,8 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           error.message.toLowerCase().includes("could not find the table");
         const msg = missingTable
           ? language === "ur"
-            ? "Supabase میں appointments ٹیبل نہیں ملا۔ براہ کرم Settings والا SQL چلائیں۔"
-            : "The appointments table was not found in Supabase. Run the SQL from Settings in Supabase SQL Editor."
+            ? "Supabase میں appointments ٹیبل نہیں ملا۔ براہ کرم supabase/schema.sql چلائیں۔"
+            : "The appointments table was not found in Supabase. Run supabase/schema.sql in Supabase SQL Editor."
           : language === "ur"
           ? `Supabase میں بکنگ محفوظ نہ ہو سکی: ${error.message}`
           : `Could not save booking to Supabase: ${error.message}`;
@@ -569,31 +906,35 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const updateAppointmentStatus = useCallback(
     (id: string, status: AppointmentStatus) => {
       let target: Appointment | undefined;
+      let previousStatus: AppointmentStatus | undefined;
       setAppointments((prev) =>
         prev.map((apt) => {
           if (apt.id === id) {
             target = apt;
+            previousStatus = apt.status;
             return { ...apt, status };
           }
           return apt;
         })
       );
       if (target) {
+        const snapshotTarget = target;
+        const snapshotPrevStatus = previousStatus;
         pushNotification({
           targetRole: "all",
-          patientId: target.patientId,
-          patientName: target.patientName,
-          patientPhone: target.phone,
+          patientId: snapshotTarget.patientId,
+          patientName: snapshotTarget.patientName,
+          patientPhone: snapshotTarget.phone,
           category: "status",
-          titleEn: `Token ${target.tokenNumber}: ${status}`,
-          titleUr: `ٹوکن ${target.tokenNumber}: ${TRANSLATIONS.ur.statuses[status] || status}`,
-          messageEn: `Appointment for ${target.patientName} is now ${status}.`,
-          messageUr: `${target.patientName} کی اپائنٹمنٹ اب ${TRANSLATIONS.ur.statuses[status] || status} ہے۔`,
+          titleEn: `Token ${snapshotTarget.tokenNumber}: ${status}`,
+          titleUr: `ٹوکن ${snapshotTarget.tokenNumber}: ${TRANSLATIONS.ur.statuses[status] || status}`,
+          messageEn: `Appointment for ${snapshotTarget.patientName} is now ${status}.`,
+          messageUr: `${snapshotTarget.patientName} کی اپائنٹمنٹ اب ${TRANSLATIONS.ur.statuses[status] || status} ہے۔`,
         });
         pushActivity({
-          patientName: target.patientName,
-          patientId: target.patientId,
-          activity: `Token ${target.tokenNumber} marked ${status}`,
+          patientName: snapshotTarget.patientName,
+          patientId: snapshotTarget.patientId,
+          activity: `Token ${snapshotTarget.tokenNumber} marked ${status}`,
           status: status === "Completed" ? "Completed" : status === "Cancelled" ? "Alert" : "Scheduled",
         });
 
@@ -606,21 +947,38 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             .from("appointments")
             .update({ status })
             .eq("id", id)
-            .then(({ error }) => {
-              if (error) {
-                console.warn("[Supabase appointments update]", error.message);
+            .select("id")
+            .then(({ data, error }) => {
+              if (error || !data || data.length === 0) {
+                console.warn(
+                  "[Supabase appointments update]",
+                  error?.message || "0 rows updated (check admin RLS policy)"
+                );
+                if (snapshotPrevStatus) {
+                  setAppointments((prev) =>
+                    prev.map((apt) =>
+                      apt.id === id ? { ...apt, status: snapshotPrevStatus } : apt
+                    )
+                  );
+                }
                 showToast(
                   language === "ur"
-                    ? `اسٹیٹس صرف مقامی طور پر بدلا۔ Supabase اپ ڈیٹ کے لیے ایڈمن لاگ ان درکار ہے۔`
-                    : `Status changed locally only. Supabase update requires authenticated admin access.`
+                    ? `Supabase میں اپ ڈیٹ نہیں ہو سکا۔ اسٹیٹس تبدیل کرنے کے لیے ایڈمن لاگ ان (RLS) درکار ہے۔`
+                    : `Could not update in Supabase. Authenticated admin access (RLS) is required.`
+                );
+              } else {
+                showToast(
+                  language === "ur"
+                    ? `ٹوکن ${snapshotTarget.tokenNumber} Supabase میں ${TRANSLATIONS.ur.statuses[status] || status} ہو گیا!`
+                    : `Token ${snapshotTarget.tokenNumber} updated to ${status} in Supabase!`
                 );
               }
             });
         } else {
           showToast(
             language === "ur"
-              ? `ٹوکن ${target.tokenNumber} کا اسٹیٹس صرف مقامی اسکرین پر بدلا ہے (Supabase میں اپ ڈیٹ نہیں ہوا)۔`
-              : `Token ${target.tokenNumber} status updated locally only (not synced to Supabase).`
+              ? `ٹوکن ${snapshotTarget.tokenNumber} کا اسٹیٹس صرف مقامی اسکرین پر بدلا ہے (Supabase میں اپ ڈیٹ نہیں ہوا)۔`
+              : `Token ${snapshotTarget.tokenNumber} status updated locally only (not synced to Supabase).`
           );
         }
       }
@@ -885,6 +1243,340 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return 1;
   }, [patients, pushNotification]);
 
+  const mapWeeklyReportRow = useCallback(
+    (row: Record<string, unknown>): WeeklyProgressReport => {
+      const validApproval: WeeklyReportApprovalStatus[] = [
+        "Pending Approval",
+        "Approved",
+        "Rejected",
+      ];
+      const validDelivery: WeeklyReportDeliveryStatus[] = [
+        "Not Sent",
+        "Queued",
+        "Sent",
+        "Failed",
+      ];
+      const rawApproval = String(row.approval_status || "Pending Approval");
+      const rawDelivery = String(row.delivery_status || "Not Sent");
+      return {
+        id: String(row.id),
+        appointmentId: row.appointment_id ? String(row.appointment_id) : undefined,
+        patientId: row.patient_id ? String(row.patient_id) : undefined,
+        patientName: String(row.patient_name || "Patient"),
+        phone: String(row.phone || ""),
+        patientEmail: row.patient_email ? String(row.patient_email) : undefined,
+        weekStart: String(row.week_start || getTodayISO()),
+        weekEnd: String(row.week_end || getTodayISO()),
+        summary: String(row.summary || ""),
+        notes: row.notes ? String(row.notes) : "",
+        approvalStatus: validApproval.includes(rawApproval as WeeklyReportApprovalStatus)
+          ? (rawApproval as WeeklyReportApprovalStatus)
+          : "Pending Approval",
+        deliveryStatus: validDelivery.includes(rawDelivery as WeeklyReportDeliveryStatus)
+          ? (rawDelivery as WeeklyReportDeliveryStatus)
+          : "Not Sent",
+        approvedBy: row.approved_by ? String(row.approved_by) : undefined,
+        approvedAt: row.approved_at ? String(row.approved_at) : undefined,
+        createdAt: row.created_at ? String(row.created_at) : new Date().toISOString(),
+      };
+    },
+    []
+  );
+
+  const refreshWeeklyReports = useCallback(async () => {
+    const supabase = getSupabaseClient(
+      serverConfig.supabaseUrl,
+      serverConfig.supabasePublishableKey
+    );
+    if (!supabase) {
+      setWeeklyReportsLoaded(false);
+      setWeeklyReportsSyncError(
+        language === "ur" ? "Supabase کنیکٹ نہیں ہے۔" : "Supabase is not configured."
+      );
+      return;
+    }
+
+    setWeeklyReportsLoading(true);
+    setWeeklyReportsSyncError(null);
+    try {
+      const { data, error } = await supabase
+        .from("weekly_reports")
+        .select(
+          "id, appointment_id, patient_id, patient_name, phone, patient_email, week_start, week_end, summary, notes, approval_status, delivery_status, approved_by, approved_at, created_at"
+        )
+        .order("created_at", { ascending: false })
+        .limit(100);
+
+      if (error) {
+        const missingTable =
+          error.code === "PGRST205" ||
+          error.code === "42P01" ||
+          error.message.toLowerCase().includes("could not find the table");
+        setWeeklyReportsLoaded(false);
+        setWeeklyReportsSyncError(
+          missingTable
+            ? language === "ur"
+              ? "Supabase میں weekly_reports ٹیبل ابھی موجود نہیں ہے۔ براہ کرم پہلے migration SQL کا جائزہ لے کر چلائیں۔"
+              : "Table public.weekly_reports does not exist yet. Review and run the SQL migration in Supabase SQL Editor first."
+            : error.message
+        );
+        return;
+      }
+
+      setWeeklyReports(
+        Array.isArray(data)
+          ? data.map((row) => mapWeeklyReportRow(row as Record<string, unknown>))
+          : []
+      );
+      setWeeklyReportsLoaded(true);
+    } catch (err) {
+      setWeeklyReportsLoaded(false);
+      setWeeklyReportsSyncError(
+        err instanceof Error ? err.message : "Failed to load weekly reports."
+      );
+    } finally {
+      setWeeklyReportsLoading(false);
+    }
+  }, [
+    language,
+    mapWeeklyReportRow,
+    serverConfig.supabasePublishableKey,
+    serverConfig.supabaseUrl,
+  ]);
+
+  useEffect(() => {
+    if (supabaseAuthenticated) {
+      void refreshWeeklyReports();
+    } else {
+      setWeeklyReports([]);
+      setWeeklyReportsLoaded(false);
+      setWeeklyReportsSyncError(null);
+    }
+  }, [refreshWeeklyReports, supabaseAuthenticated, user?.id]);
+
+  const createWeeklyReport = useCallback(
+    async (input: {
+      appointmentId?: string;
+      patientId?: string;
+      patientName: string;
+      phone?: string;
+      patientEmail?: string;
+      weekStart: string;
+      weekEnd: string;
+      summary: string;
+      notes?: string;
+    }): Promise<{ report: WeeklyProgressReport | null; error?: string }> => {
+      const supabase = getSupabaseClient(
+        serverConfig.supabaseUrl,
+        serverConfig.supabasePublishableKey
+      );
+      if (!supabase) {
+        const msg =
+          language === "ur" ? "Supabase کنیکٹ نہیں ہے۔" : "Supabase is not configured.";
+        showToast(msg);
+        return { report: null, error: msg };
+      }
+      if (!supabaseAuthenticated || user?.role !== "admin") {
+        const msg =
+          language === "ur"
+            ? "رپورٹ محفوظ کرنے کے لیے مستند Supabase ایڈمن لاگ ان درکار ہے۔"
+            : "Authenticated Supabase admin sign-in is required to create weekly reports.";
+        showToast(msg);
+        return { report: null, error: msg };
+      }
+      const cleanName = input.patientName.trim();
+      const cleanSummary = input.summary.trim();
+      const cleanEmail = (input.patientEmail || "").trim().toLowerCase();
+      if (!cleanName || !cleanSummary) {
+        return {
+          report: null,
+          error:
+            language === "ur"
+              ? "مریض کا نام اور رپورٹ کا خلاصہ درج کریں۔"
+              : "Patient name and progress summary are required.",
+        };
+      }
+      if (!isValidOptionalEmail(cleanEmail)) {
+        return {
+          report: null,
+          error:
+            language === "ur"
+              ? "براہ کرم درست ای میل ایڈریس درج کریں۔"
+              : "Please enter a valid email address or leave it blank.",
+        };
+      }
+      if (!input.weekStart || !input.weekEnd || input.weekEnd < input.weekStart) {
+        return {
+          report: null,
+          error:
+            language === "ur"
+              ? "ہفتے کی اختتامی تاریخ ابتدائی تاریخ کے برابر یا بعد کی ہونی چاہیے۔"
+              : "Week end date must be on or after week start date.",
+        };
+      }
+
+      const payload = {
+        appointment_id:
+          input.appointmentId && UUID_REGEX.test(input.appointmentId)
+            ? input.appointmentId
+            : null,
+        patient_id:
+          input.patientId && UUID_REGEX.test(input.patientId) ? input.patientId : null,
+        patient_name: cleanName,
+        phone: (input.phone || "").trim(),
+        patient_email: cleanEmail || null,
+        week_start: input.weekStart,
+        week_end: input.weekEnd,
+        summary: cleanSummary,
+        notes: (input.notes || "").trim(),
+        approval_status: "Pending Approval",
+        delivery_status: "Not Sent",
+        approved_by: null,
+        approved_at: null,
+      };
+
+      const { data, error } = await supabase
+        .from("weekly_reports")
+        .insert(payload)
+        .select(
+          "id, appointment_id, patient_id, patient_name, phone, patient_email, week_start, week_end, summary, notes, approval_status, delivery_status, approved_by, approved_at, created_at"
+        )
+        .single();
+
+      if (error || !data) {
+        const msg = error?.message || "Failed to save weekly report.";
+        console.warn("[Supabase weekly_reports insert]", msg);
+        showToast(msg);
+        return { report: null, error: msg };
+      }
+
+      const created = mapWeeklyReportRow(data as Record<string, unknown>);
+      setWeeklyReports((prev) => [created, ...prev]);
+      setWeeklyReportsLoaded(true);
+      setWeeklyReportsSyncError(null);
+      pushActivity({
+        patientName: created.patientName,
+        patientId: created.appointmentId || "REPORT",
+        activity: `Weekly Report Created (Pending Approval) — ${created.weekStart}`,
+        status: "Pending",
+      });
+      showToast(
+        language === "ur"
+          ? "ہفتہ وار رپورٹ Supabase میں Pending Approval کے طور پر محفوظ ہو گئی!"
+          : "Weekly report saved to Supabase (Pending Approval)."
+      );
+      return { report: created };
+    },
+    [
+      language,
+      mapWeeklyReportRow,
+      pushActivity,
+      serverConfig.supabasePublishableKey,
+      serverConfig.supabaseUrl,
+      showToast,
+      supabaseAuthenticated,
+      user?.role,
+    ]
+  );
+
+  const updateWeeklyReportApproval = useCallback(
+    async (
+      id: string,
+      approvalStatus: "Approved" | "Rejected"
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const supabase = getSupabaseClient(
+        serverConfig.supabaseUrl,
+        serverConfig.supabasePublishableKey
+      );
+      if (!supabase || !UUID_REGEX.test(id)) {
+        const msg =
+          language === "ur"
+            ? "اس رپورٹ کو Supabase میں اپ ڈیٹ نہیں کیا جا سکتا۔"
+            : "This report cannot be updated in Supabase.";
+        showToast(msg);
+        return { ok: false, error: msg };
+      }
+      if (!supabaseAuthenticated || user?.role !== "admin") {
+        const msg =
+          language === "ur"
+            ? "رپورٹ منظور کرنے کے لیے مستند Supabase ایڈمن لاگ ان درکار ہے۔"
+            : "Authenticated Supabase admin access is required to approve or reject reports.";
+        showToast(msg);
+        return { ok: false, error: msg };
+      }
+
+      const approvedAt = approvalStatus === "Approved" ? new Date().toISOString() : null;
+      const approvedBy =
+        approvalStatus === "Approved" && user?.id && UUID_REGEX.test(user.id)
+          ? user.id
+          : null;
+
+      const { data, error } = await supabase
+        .from("weekly_reports")
+        .update({
+          approval_status: approvalStatus,
+          approved_by: approvedBy,
+          approved_at: approvedAt,
+        })
+        .eq("id", id)
+        .select("id, approval_status, approved_by, approved_at");
+
+      if (error || !data || data.length === 0) {
+        const msg =
+          error?.message || "0 rows updated (check admin RLS policy for weekly_reports).";
+        console.warn("[Supabase weekly_reports approve]", msg);
+        showToast(
+          language === "ur"
+            ? "رپورٹ کی حیثیت Supabase میں اپ ڈیٹ نہیں ہو سکی۔ ایڈمن RLS چیک کریں۔"
+            : `Could not update report approval in Supabase: ${msg}`
+        );
+        return { ok: false, error: msg };
+      }
+
+      const updated = data[0];
+      let targetName = "Patient";
+      setWeeklyReports((prev) =>
+        prev.map((r) => {
+          if (r.id === id) {
+            targetName = r.patientName;
+            return {
+              ...r,
+              approvalStatus: String(updated.approval_status) as WeeklyReportApprovalStatus,
+              approvedBy: updated.approved_by ? String(updated.approved_by) : undefined,
+              approvedAt: updated.approved_at ? String(updated.approved_at) : undefined,
+            };
+          }
+          return r;
+        })
+      );
+
+      pushActivity({
+        patientName: targetName,
+        patientId: "REPORT",
+        activity: `Weekly Report ${approvalStatus}`,
+        status: approvalStatus === "Approved" ? "Completed" : "Alert",
+      });
+      showToast(
+        language === "ur"
+          ? approvalStatus === "Approved"
+            ? "ہفتہ وار رپورٹ ڈاکٹر کی جانب سے منظور ہو گئی!"
+            : "ہفتہ وار رپورٹ مسترد کر دی گئی۔"
+          : `Weekly report marked ${approvalStatus} in Supabase.`
+      );
+      return { ok: true };
+    },
+    [
+      language,
+      pushActivity,
+      serverConfig.supabasePublishableKey,
+      serverConfig.supabaseUrl,
+      showToast,
+      supabaseAuthenticated,
+      user?.id,
+      user?.role,
+    ]
+  );
+
   const addLabReport = useCallback(
     (input: { patientId: string; title: string; summary: string; fileName: string }): LabReport => {
       const report: LabReport = {
@@ -958,6 +1650,8 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       logout,
       serverConfig,
       refreshServerConfig,
+      supabaseAuthenticated,
+      supabaseAuthEmail,
       clinicSettings,
       updateClinicSettings,
       resetClinicDefaults,
@@ -965,6 +1659,10 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       selectedPatientId,
       setSelectedPatientId,
       appointments,
+      appointmentsLoading,
+      appointmentsSyncError,
+      appointmentsFromSupabase,
+      refreshAppointments,
       bookAppointment,
       updateAppointmentStatus,
       callNextQueueToken,
@@ -985,6 +1683,13 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       markAllNotificationsRead,
       runFeeReminders,
       generateWeeklyReports,
+      weeklyReports,
+      weeklyReportsLoading,
+      weeklyReportsSyncError,
+      weeklyReportsLoaded,
+      refreshWeeklyReports,
+      createWeeklyReport,
+      updateWeeklyReportApproval,
       visitLogs,
       labReports,
       addLabReport,
@@ -1016,12 +1721,18 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       logout,
       serverConfig,
       refreshServerConfig,
+      supabaseAuthenticated,
+      supabaseAuthEmail,
       clinicSettings,
       updateClinicSettings,
       resetClinicDefaults,
       patients,
       selectedPatientId,
       appointments,
+      appointmentsLoading,
+      appointmentsSyncError,
+      appointmentsFromSupabase,
+      refreshAppointments,
       bookAppointment,
       updateAppointmentStatus,
       callNextQueueToken,
@@ -1042,6 +1753,13 @@ export const ClinicProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       markAllNotificationsRead,
       runFeeReminders,
       generateWeeklyReports,
+      weeklyReports,
+      weeklyReportsLoading,
+      weeklyReportsSyncError,
+      weeklyReportsLoaded,
+      refreshWeeklyReports,
+      createWeeklyReport,
+      updateWeeklyReportApproval,
       visitLogs,
       labReports,
       addLabReport,

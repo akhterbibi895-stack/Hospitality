@@ -26,6 +26,7 @@ export const AiCheckPage: React.FC = () => {
     language,
     clinicSettings,
     setBookingModalOpen,
+    setActivePage,
     savedAiChecks,
     saveAiCheck,
   } = useClinic();
@@ -177,7 +178,17 @@ export const AiCheckPage: React.FC = () => {
               3. Saved Result
             </span>
           </div>
-          <a href={phoneUrl || "#location"} className="font-mono-num font-bold" style={{ color: "var(--primary)" }}>
+          <a
+            href={phoneUrl || "#location"}
+            onClick={(e) => {
+              if (!phoneUrl) {
+                e.preventDefault();
+                setActivePage("location");
+              }
+            }}
+            className="font-mono-num font-bold"
+            style={{ color: "var(--primary)" }}
+          >
             {clinicSettings.phone}
           </a>
         </div>

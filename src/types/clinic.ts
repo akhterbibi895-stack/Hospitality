@@ -265,3 +265,32 @@ export interface ActivityFeedItem {
   dateTime: string;
   status: "Completed" | "Scheduled" | "Pending" | "Alert";
 }
+
+export type WeeklyReportApprovalStatus =
+  | "Pending Approval"
+  | "Approved"
+  | "Rejected";
+
+export type WeeklyReportDeliveryStatus =
+  | "Not Sent"
+  | "Queued"
+  | "Sent"
+  | "Failed";
+
+export interface WeeklyProgressReport {
+  id: string;
+  appointmentId?: string;
+  patientId?: string;
+  patientName: string;
+  phone: string;
+  patientEmail?: string;
+  weekStart: string; // YYYY-MM-DD
+  weekEnd: string; // YYYY-MM-DD
+  summary: string;
+  notes?: string;
+  approvalStatus: WeeklyReportApprovalStatus;
+  deliveryStatus: WeeklyReportDeliveryStatus;
+  approvedBy?: string;
+  approvedAt?: string;
+  createdAt: string;
+}

@@ -1,8 +1,10 @@
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Activity,
+  AlertCircle,
   BarChart3,
   Calendar,
+  CheckCircle2,
   FileText,
   LayoutDashboard,
   Lock,
@@ -10,10 +12,12 @@ import {
   Pill,
   Plus,
   Receipt,
+  RefreshCw,
   Sparkles,
   Thermometer,
   User,
   Users,
+  XCircle,
 } from "lucide-react";
 import {
   Bar,
@@ -36,7 +40,8 @@ import {
   WEEKLY_PATIENTS_LINE_SEED,
   DEFAULT_DOCTOR_PHOTO_URL,
 } from "../data/seedData";
-import { computeFeeTotals, sanitizeUrl } from "../utils/clinicLogic";
+import { computeFeeTotals, getTodayISO, isValidOptionalEmail, sanitizeUrl } from "../utils/clinicLogic";
+import { StatusText } from "../components/StatusText";
 
 export const DashboardPage: React.FC = () => {
   const {
@@ -50,6 +55,20 @@ export const DashboardPage: React.FC = () => {
     clinicSettings,
     patients,
     appointments,
+    appointmentsLoading,
+    appointmentsSyncError,
+    appointmentsFromSupabase,
+    refreshAppointments,
+    updateAppointmentStatus,
+    supabaseAuthenticated,
+    supabaseAuthEmail,
+    weeklyReports,
+    weeklyReportsLoading,
+    weeklyReportsSyncError,
+    weeklyReportsLoaded,
+    refreshWeeklyReports,
+    createWeeklyReport,
+    updateWeeklyReportApproval,
     feeRecords,
     visitLogs,
     labReports,
@@ -59,8 +78,41 @@ export const DashboardPage: React.FC = () => {
   } = useClinic();
 
   const isUr = language === "ur";
+  const [aptFilter, setAptFilter] = useState<
+    "all" | "Pending" | "Confirmed" | "Completed" | "Cancelled"
+  >("all");
+  const [reportFilter, setReportFilter] = useState<
+    "all" | "Pending Approval" | "Approved" | "Rejected"
+  >("all");
+  const [reportFormOpen, setReportFormOpen] = useState(false);
+  const [reportSubmitting, setReportSubmitting] = useState(false);
+  const [reportFormError, setReportFormError] = useState<string | null>(null);
+  const defaultWeekEnd = getTodayISO();
+  const defaultWeekStart = useMemo(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 6);
+    return getTodayISO(d);
+  }, []);
+  const [reportAppointmentId, setReportAppointmentId] = useState<string>("");
+  const [reportPatientName, setReportPatientName] = useState<string>("");
+  const [reportPhone, setReportPhone] = useState<string>("");
+  const [reportEmail, setReportEmail] = useState<string>("");
+  const [reportWeekStart, setReportWeekStart] = useState<string>(defaultWeekStart);
+  const [reportWeekEnd, setReportWeekEnd] = useState<string>(defaultWeekEnd);
+  const [reportSummary, setReportSummary] = useState<string>("");
+  const [reportNotes, setReportNotes] = useState<string>("");
+  const [approvingReportId, setApprovingReportId] = useState<string | null>(null);
 
   const feeTotals = useMemo(() => computeFeeTotals(feeRecords), [feeRecords]);
+
+  useEffect(() => {
+    if (user?.role === "admin") {
+      void refreshAppointments();
+      if (supabaseAuthenticated) {
+        void refreshWeeklyReports();
+      }
+    }
+  }, [user?.role, supabaseAuthenticated, refreshAppointments, refreshWeeklyReports]);
 
   // 1. Login Required Gate (Screenshot 275)
   if (!user) {
@@ -173,10 +225,9 @@ export const DashboardPage: React.FC = () => {
     const displayVisits = myVisits.length > 0 ? myVisits : visitLogs.slice(0, 2);
     const myPrescriptions = displayVisits.flatMap((v) => v.prescriptions);
     const myReports = labReports.filter((r) => r.patientId === patientRecord.id);
+    const myAppointments = appointments.filter((a) => a.patientId === patientRecord.id);
     const myUpcoming =
-      appointments.find((a) => a.patientId === patientRecord.id && a.status !== "Completed") ||
-      appointments.find((a) => a.tokenNumber === "A-3") ||
-      appointments[0];
+      myAppointments.find((a) => a.status !== "Completed" && a.status !== "Cancelled") || null;
     const mySavedAi = savedAiChecks.filter((c) => !c.patientId || c.patientId === patientRecord.id);
     const latestVitals = displayVisits[0]?.vitals || {
       bp: "120/80",
@@ -383,15 +434,33 @@ export const DashboardPage: React.FC = () => {
           >
             <div className="space-y-3">
               <div className="rounded-xl p-4" style={{ backgroundColor: "var(--primary-soft)" }}>
-                <div className="text-xs font-semibold" style={{ color: "var(--primary)" }}>
-                  Token {myUpcoming?.tokenNumber || "A-3"} · {myUpcoming?.status.toLowerCase() || "confirmed"}
-                </div>
-                <div className="font-display font-bold text-base text-[var(--text)] mt-1">
-                  {myUpcoming?.visitType || "Fever & Cough Checkup"}
-                </div>
-                <div className="text-xs text-[var(--text-muted)] mt-1">
-                  {myUpcoming?.date} · {myUpcoming?.preferredTime}
-                </div>
+                {myUpcoming ? (
+                  <>
+                    <div className="text-xs font-semibold" style={{ color: "var(--primary)" }}>
+                      Token {myUpcoming.tokenNumber} · {myUpcoming.status.toLowerCase()}
+                    </div>
+                    <div className="font-display font-bold text-base text-[var(--text)] mt-1">
+                      {myUpcoming.visitType}
+                    </div>
+                    <div className="text-xs text-[var(--text-muted)] mt-1">
+                      {myUpcoming.date} · {myUpcoming.preferredTime}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="text-xs font-semibold" style={{ color: "var(--primary)" }}>
+                      {isUr ? "آنے والی اپائنٹمنٹ" : "Upcoming Appointment"}
+                    </div>
+                    <div className="font-display font-bold text-base text-[var(--text)] mt-1">
+                      {isUr ? "کوئی آنے والی اپائنٹمنٹ نہیں" : "No upcoming appointment"}
+                    </div>
+                    <div className="text-xs text-[var(--text-muted)] mt-1">
+                      {isUr
+                        ? "نیا ٹوکن بک کرنے کے لیے 'اگلا ٹوکن بک کریں' پر کلک کریں۔"
+                        : "Use Book Next Token to schedule a visit."}
+                    </div>
+                  </>
+                )}
               </div>
               <div className="flex items-center gap-3 px-1">
                 <img
@@ -556,6 +625,71 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
 
+        {/* My Appointments Table */}
+        <div
+          className="rounded-2xl border p-6 space-y-4"
+          style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)", boxShadow: "var(--shadow-sm)" }}
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h3 className="font-display font-bold text-base text-[var(--text)]">
+                {isUr ? "میری اپائنٹمنٹس" : "My Appointments"}
+              </h3>
+              <p className="text-xs text-[var(--text-muted)]">
+                {isUr
+                  ? "صرف آپ کے اکاؤنٹ سے بک کردہ ٹوکن اور اپائنٹمنٹس"
+                  : "Tokens and appointments booked from your account"}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBookingModalOpen(true)}
+              className="text-xs font-semibold hover:underline whitespace-nowrap"
+              style={{ color: "var(--primary)" }}
+            >
+              {isUr ? "+ نیا ٹوکن" : "+ Book Token"}
+            </button>
+          </div>
+          {myAppointments.length === 0 ? (
+            <p className="text-xs text-[var(--text-muted)] py-2">
+              {isUr
+                ? "ابھی تک آپ کے اکاؤنٹ پر کوئی اپائنٹمنٹ محفوظ نہیں ہے۔"
+                : "No appointments found for your account yet."}
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-start">
+                <thead>
+                  <tr className="border-b text-xs text-[var(--text-muted)]" style={{ borderColor: "var(--border)" }}>
+                    <th className="py-2.5 pe-4 text-start font-semibold">{isUr ? "ٹوکن" : "Token"}</th>
+                    <th className="py-2.5 pe-4 text-start font-semibold">{isUr ? "تاریخ اور وقت" : "Date & Time"}</th>
+                    <th className="py-2.5 pe-4 text-start font-semibold">{isUr ? "وزٹ کی قسم" : "Visit Type"}</th>
+                    <th className="py-2.5 text-end font-semibold">{isUr ? "سٹیٹس" : "Status"}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y" style={{ borderColor: "var(--border)" }}>
+                  {myAppointments.map((apt) => (
+                    <tr key={apt.id}>
+                      <td className="py-3 pe-4 font-mono-num font-bold text-[var(--text)] whitespace-nowrap">
+                        {apt.tokenNumber}
+                      </td>
+                      <td className="py-3 pe-4 font-mono-num text-xs text-[var(--text-muted)] whitespace-nowrap">
+                        {apt.date} · {apt.preferredTime}
+                      </td>
+                      <td className="py-3 pe-4 text-xs font-medium text-[var(--text)]">
+                        {apt.visitType}
+                      </td>
+                      <td className="py-3 text-end whitespace-nowrap">
+                        <StatusText status={apt.status} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
         {/* My Visit History Table */}
         <div
           className="rounded-2xl border p-6 space-y-4"
@@ -669,12 +803,34 @@ export const DashboardPage: React.FC = () => {
   const completedCount = appointments.filter((a) => a.status === "Completed").length;
   const confirmedCount = appointments.filter((a) => a.status === "Confirmed" || a.status === "Serving").length;
   const waitingCount = appointments.filter((a) => a.status === "Waiting" || a.status === "Pending").length;
+  const pendingOnlyCount = appointments.filter((a) => a.status === "Pending").length;
   const statusDonutData = [
     { name: "Completed", value: Math.max(completedCount, 1), color: "#10b981" },
     { name: "Confirmed", value: Math.max(confirmedCount, 2), color: "#145fe0" },
     { name: "Waiting", value: Math.max(waitingCount, 3), color: "#f59e0b" },
   ];
   const totalRingTokens = statusDonutData.reduce((s, d) => s + d.value, 0);
+
+  const filteredAppointments =
+    aptFilter === "all"
+      ? appointments
+      : appointments.filter((a) => a.status === aptFilter);
+
+  const statusColorFor = (status: string) => {
+    switch (status) {
+      case "Confirmed":
+      case "Serving":
+        return "var(--primary)";
+      case "Completed":
+        return "var(--success)";
+      case "Cancelled":
+        return "var(--danger)";
+      case "Pending":
+      case "Waiting":
+      default:
+        return "var(--warning)";
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -747,7 +903,7 @@ export const DashboardPage: React.FC = () => {
               {appointments.length}
             </div>
             <div className="text-xs text-[var(--text-subtle)] mt-1">
-              {appointments.filter((a) => a.status === "Confirmed").length} confirmed today
+              {confirmedCount} confirmed · {pendingOnlyCount} pending
             </div>
           </div>
           <div className="h-10 w-10 rounded-xl flex items-center justify-center shrink-0" style={{ backgroundColor: "var(--primary-soft)", color: "var(--primary)" }}>
@@ -972,6 +1128,697 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Saved Appointments & Pending Requests */}
+      <div
+        id="admin-appointments-card"
+        className="rounded-2xl border p-6 space-y-4"
+        style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)", boxShadow: "var(--shadow-sm)" }}
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display font-bold text-lg text-[var(--text)]">
+              {isUr
+                ? "اپائنٹمنٹس اور زیر التواء درخواستیں"
+                : "Appointments & Pending Requests"}
+            </h2>
+            <p className="text-xs text-[var(--text-muted)]">
+              {appointmentsFromSupabase
+                ? isUr
+                  ? `Supabase سے ${appointments.filter((a) => !a.isDemo).length} محفوظ شدہ اپائنٹمنٹس لوڈ ہوئیں`
+                  : `Showing saved appointments loaded from Supabase (${pendingOnlyCount} pending)`
+                : isUr
+                ? "Supabase سے ڈیٹا لوڈ نہیں ہو سکا — نیچے ڈیمو ڈیٹا دکھایا جا رہا ہے۔"
+                : "No rows returned from Supabase yet — showing preview demo records below."}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void refreshAppointments()}
+            disabled={appointmentsLoading}
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold hover:bg-[var(--surface-alt)] disabled:opacity-60 shrink-0"
+            style={{ borderColor: "var(--border)", color: "var(--text)" }}
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${appointmentsLoading ? "animate-spin" : ""}`} />
+            <span>{appointmentsLoading ? (isUr ? "لوڈ ہو رہا ہے..." : "Refreshing...") : (isUr ? "ریفریش" : "Refresh")}</span>
+          </button>
+        </div>
+
+        {appointmentsSyncError ? (
+          <div
+            className="flex items-start gap-2.5 rounded-xl border p-3 text-xs"
+            style={{
+              backgroundColor: "var(--surface-alt)",
+              borderColor: "var(--danger)",
+              color: "var(--danger)",
+            }}
+          >
+            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>
+              {isUr
+                ? `Supabase سے اپائنٹمنٹس لوڈ کرنے میں مسئلہ: ${appointmentsSyncError}`
+                : `Could not fetch appointments from Supabase: ${appointmentsSyncError}`}
+            </span>
+          </div>
+        ) : !appointmentsFromSupabase ? (
+          <div
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border p-3.5 text-xs"
+            style={{
+              backgroundColor: "var(--surface-alt)",
+              borderColor: "var(--warning)",
+              color: "var(--text)",
+            }}
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" style={{ color: "var(--warning)" }} />
+              {!supabaseAuthenticated ? (
+                <span>
+                  {isUr
+                    ? "آپ ابھی پری ویو / ڈیمو موڈ میں ہیں (Supabase Auth سیشن نہیں ہے)۔ مریضوں کا محفوظ ڈیٹا (جیسے patient 1) صرف مستند ایڈمن لاگ ان سے نظر آتا ہے۔"
+                    : "You are viewing preview/demo mode (no Supabase Auth session). Protected bookings like patient 1 stay hidden by Row-Level Security (RLS) until you sign in with a Supabase admin account."}
+                </span>
+              ) : (
+                <span>
+                  {isUr
+                    ? `آپ ${supabaseAuthEmail || "Supabase"} سے لاگ ان ہیں، لیکن 0 اپائنٹمنٹس ملیں۔ چیک کریں کہ public.profiles میں اس صارف کا role = 'admin' سیٹ ہے اور RLS پالیسی public.is_admin() چلائی گئی ہے۔`
+                    : `Signed in to Supabase as ${supabaseAuthEmail || "user"}, but 0 rows were returned. Verify this user has role = 'admin' in public.profiles and that public.appointments SELECT policy allows public.is_admin().`}
+                </span>
+              )}
+            </div>
+            {!supabaseAuthenticated && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode("admin-login");
+                  setActivePage("auth");
+                }}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold theme-btn-primary shrink-0"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                <span>{isUr ? "ایڈمن سائن ان" : "Supabase Admin Login"}</span>
+              </button>
+            )}
+          </div>
+        ) : null}
+
+        <div className="flex flex-wrap items-center gap-4 border-b text-xs font-semibold" style={{ borderColor: "var(--border)" }}>
+          {(["all", "Pending", "Confirmed", "Completed", "Cancelled"] as const).map((tab) => {
+            const count =
+              tab === "all"
+                ? appointments.length
+                : appointments.filter((a) => a.status === tab).length;
+            const active = aptFilter === tab;
+            return (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setAptFilter(tab)}
+                className="pb-2.5 -mb-px border-b-2 transition-colors whitespace-nowrap"
+                style={{
+                  borderColor: active ? "var(--primary)" : "transparent",
+                  color: active ? "var(--primary)" : "var(--text-muted)",
+                }}
+              >
+                {tab === "all" ? (isUr ? "تمام" : "All") : tab} ({count})
+              </button>
+            );
+          })}
+        </div>
+
+        {filteredAppointments.length === 0 ? (
+          <p className="py-6 text-center text-xs text-[var(--text-muted)]">
+            {isUr
+              ? "اس فلٹر میں کوئی اپائنٹمنٹ نہیں ملی۔"
+              : "No appointments match this filter."}
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-start">
+              <thead>
+                <tr className="border-b text-xs text-[var(--text-muted)]" style={{ borderColor: "var(--border)" }}>
+                  <th className="py-2.5 pe-4 text-start font-semibold">{isUr ? "ٹوکن" : "Token"}</th>
+                  <th className="py-2.5 pe-4 text-start font-semibold">{isUr ? "مریض" : "Patient"}</th>
+                  <th className="py-2.5 pe-4 text-start font-semibold">{isUr ? "تاریخ و وقت" : "Date & Time"}</th>
+                  <th className="py-2.5 pe-4 text-start font-semibold">{isUr ? "قسم" : "Visit Type"}</th>
+                  <th className="py-2.5 pe-4 text-start font-semibold">{isUr ? "حیثیت" : "Status"}</th>
+                  <th className="py-2.5 text-end font-semibold">{isUr ? "ایکشن" : "Actions"}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y" style={{ borderColor: "var(--border)" }}>
+                {filteredAppointments.map((apt) => (
+                  <tr key={apt.id}>
+                    <td className="py-3.5 pe-4 whitespace-nowrap align-top">
+                      <div className="font-mono-num font-bold text-[var(--text)]">{apt.tokenNumber}</div>
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-subtle)]">
+                        {apt.isDemo ? "Demo" : "Saved"}
+                      </div>
+                    </td>
+                    <td className="py-3.5 pe-4 align-top">
+                      <div className="font-bold text-[var(--text)]">{apt.patientName}</div>
+                      <div className="text-xs font-mono-num text-[var(--text-muted)]">{apt.phone}</div>
+                      {apt.patientEmail ? (
+                        <div className="text-xs text-[var(--text-subtle)] break-all">{apt.patientEmail}</div>
+                      ) : null}
+                    </td>
+                    <td className="py-3.5 pe-4 whitespace-nowrap align-top text-xs">
+                      <div className="font-mono-num font-medium text-[var(--text)]">{apt.date}</div>
+                      <div className="text-[var(--text-muted)]">{apt.preferredTime}</div>
+                    </td>
+                    <td className="py-3.5 pe-4 align-top text-xs text-[var(--text)]">
+                      <div>{String(apt.visitType)}</div>
+                      {apt.notes ? (
+                        <div className="text-[var(--text-subtle)] mt-0.5 max-w-[200px] truncate" title={apt.notes}>
+                          {apt.notes}
+                        </div>
+                      ) : null}
+                    </td>
+                    <td className="py-3.5 pe-4 whitespace-nowrap align-top text-xs font-bold" style={{ color: statusColorFor(apt.status) }}>
+                      {apt.status}
+                    </td>
+                    <td className="py-3.5 text-end whitespace-nowrap align-top">
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        {(apt.status === "Pending" || apt.status === "Waiting") && (
+                          <button
+                            type="button"
+                            onClick={() => updateAppointmentStatus(apt.id, "Confirmed")}
+                            className="inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-semibold theme-btn-primary"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span>{isUr ? "تصدیق" : "Confirm"}</span>
+                          </button>
+                        )}
+                        {apt.status !== "Completed" && apt.status !== "Cancelled" && (
+                          <button
+                            type="button"
+                            onClick={() => updateAppointmentStatus(apt.id, "Completed")}
+                            className="rounded-md border px-2.5 py-1.5 text-xs font-semibold hover:bg-[var(--surface-alt)]"
+                            style={{ borderColor: "var(--border)", color: "var(--success)" }}
+                          >
+                            {isUr ? "مکمل" : "Complete"}
+                          </button>
+                        )}
+                        {apt.status !== "Completed" && apt.status !== "Cancelled" && (
+                          <button
+                            type="button"
+                            onClick={() => updateAppointmentStatus(apt.id, "Cancelled")}
+                            className="inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-semibold hover:bg-[var(--surface-alt)]"
+                            style={{ borderColor: "var(--border)", color: "var(--danger)" }}
+                            title={isUr ? "منسوخ کریں" : "Cancel"}
+                          >
+                            <XCircle className="h-3.5 w-3.5" />
+                            <span className="hidden sm:inline">{isUr ? "منسوخ" : "Cancel"}</span>
+                          </button>
+                        )}
+                        {!apt.isDemo && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReportAppointmentId(apt.id);
+                              setReportPatientName(apt.patientName);
+                              setReportPhone(apt.phone);
+                              setReportEmail(apt.patientEmail || "");
+                              setReportFormError(null);
+                              setReportFormOpen(true);
+                              document
+                                .getElementById("admin-weekly-reports-card")
+                                ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-semibold hover:bg-[var(--surface-alt)]"
+                            style={{ borderColor: "var(--border)", color: "var(--primary)" }}
+                            title={isUr ? "ہفتہ وار رپورٹ بنائیں" : "Create weekly progress report"}
+                          >
+                            <FileText className="h-3.5 w-3.5" />
+                            <span className="hidden md:inline">{isUr ? "رپورٹ" : "+ Report"}</span>
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Weekly Progress Reports & Doctor Approval (Clinic 3) */}
+      {(() => {
+        const filteredReports =
+          reportFilter === "all"
+            ? weeklyReports
+            : weeklyReports.filter((r) => r.approvalStatus === reportFilter);
+        const pendingReportsCount = weeklyReports.filter(
+          (r) => r.approvalStatus === "Pending Approval"
+        ).length;
+
+        const approvalColor = (status: string) => {
+          if (status === "Approved") return "var(--success)";
+          if (status === "Rejected") return "var(--danger)";
+          return "var(--warning)";
+        };
+
+        const deliveryColor = (status: string) => {
+          if (status === "Sent") return "var(--success)";
+          if (status === "Queued") return "var(--primary)";
+          if (status === "Failed") return "var(--danger)";
+          return "var(--text-muted)";
+        };
+
+        const handleCreateReport = async (e: React.FormEvent) => {
+          e.preventDefault();
+          setReportFormError(null);
+          if (!reportPatientName.trim() || !reportSummary.trim()) {
+            setReportFormError(
+              isUr
+                ? "مریض کا نام اور پیشرفت کا خلاصہ لازمی ہیں۔"
+                : "Patient name and progress summary are required."
+            );
+            return;
+          }
+          if (!isValidOptionalEmail(reportEmail)) {
+            setReportFormError(
+              isUr
+                ? "براہ کرم درست ای میل درج کریں یا خالی چھوڑ دیں۔"
+                : "Please enter a valid email address or leave it blank."
+            );
+            return;
+          }
+          if (!reportWeekStart || !reportWeekEnd || reportWeekEnd < reportWeekStart) {
+            setReportFormError(
+              isUr
+                ? "ہفتے کی اختتامی تاریخ ابتدائی تاریخ کے برابر یا بعد کی ہونی چاہیے۔"
+                : "Week end date must be on or after week start date."
+            );
+            return;
+          }
+
+          setReportSubmitting(true);
+          try {
+            const res = await createWeeklyReport({
+              appointmentId: reportAppointmentId || undefined,
+              patientName: reportPatientName,
+              phone: reportPhone,
+              patientEmail: reportEmail,
+              weekStart: reportWeekStart,
+              weekEnd: reportWeekEnd,
+              summary: reportSummary,
+              notes: reportNotes,
+            });
+            if (res.error) {
+              setReportFormError(res.error);
+              return;
+            }
+            setReportAppointmentId("");
+            setReportPatientName("");
+            setReportPhone("");
+            setReportEmail("");
+            setReportSummary("");
+            setReportNotes("");
+            setReportFormOpen(false);
+          } finally {
+            setReportSubmitting(false);
+          }
+        };
+
+        const handleApproval = async (id: string, status: "Approved" | "Rejected") => {
+          setApprovingReportId(id);
+          try {
+            await updateWeeklyReportApproval(id, status);
+          } finally {
+            setApprovingReportId(null);
+          }
+        };
+
+        return (
+          <div
+            id="admin-weekly-reports-card"
+            className="rounded-2xl border p-6 space-y-4"
+            style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)", boxShadow: "var(--shadow-sm)" }}
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display font-bold text-lg text-[var(--text)]">
+                  {isUr
+                    ? "ہفتہ وار پیشرفت رپورٹس اور ڈاکٹر کی منظوری"
+                    : "Weekly Progress Reports & Doctor Approval"}
+                </h2>
+                <p className="text-xs text-[var(--text-muted)]">
+                  {weeklyReportsLoaded
+                    ? isUr
+                      ? `${weeklyReports.length} محفوظ شدہ رپورٹس (${pendingReportsCount} منظوری کی منتظر) · ای میل n8n کے ذریعے بعد میں بھیجی جائے گی`
+                      : `${weeklyReports.length} saved report(s) (${pendingReportsCount} pending approval) · Delivery tracked for n8n (no emails sent here)`
+                    : isUr
+                    ? "Supabase weekly_reports ٹیبل سے منسلک — صرف مستند ایڈمن رپورٹس بنا اور منظور کر سکتے ہیں۔"
+                    : "Backed by Supabase weekly_reports — only authenticated admins can create and approve reports."}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void refreshWeeklyReports()}
+                  disabled={weeklyReportsLoading || !supabaseAuthenticated}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold hover:bg-[var(--surface-alt)] disabled:opacity-60"
+                  style={{ borderColor: "var(--border)", color: "var(--text)" }}
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${weeklyReportsLoading ? "animate-spin" : ""}`} />
+                  <span>{isUr ? "ریفریش" : "Refresh"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReportFormError(null);
+                    setReportFormOpen((prev) => !prev);
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold theme-btn-primary"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{isUr ? "نئی رپورٹ" : "New Weekly Report"}</span>
+                </button>
+              </div>
+            </div>
+
+            {!supabaseAuthenticated ? (
+              <div
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border p-3.5 text-xs"
+                style={{
+                  backgroundColor: "var(--surface-alt)",
+                  borderColor: "var(--warning)",
+                  color: "var(--text)",
+                }}
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" style={{ color: "var(--warning)" }} />
+                  <span>
+                    {isUr
+                      ? "ہفتہ وار رپورٹس بنانے اور ڈاکٹر کی منظوری محفوظ کرنے کے لیے Supabase ایڈمن اکاؤنٹ سے سائن ان کریں۔"
+                      : "Sign in with your Supabase admin account to load, create, and approve real weekly progress reports."}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode("admin-login");
+                    setActivePage("auth");
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold theme-btn-primary shrink-0"
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  <span>{isUr ? "ایڈمن سائن ان" : "Supabase Admin Login"}</span>
+                </button>
+              </div>
+            ) : weeklyReportsSyncError ? (
+              <div
+                className="flex items-start gap-2.5 rounded-xl border p-3 text-xs"
+                style={{
+                  backgroundColor: "var(--surface-alt)",
+                  borderColor: "var(--danger)",
+                  color: "var(--danger)",
+                }}
+              >
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>{weeklyReportsSyncError}</span>
+              </div>
+            ) : null}
+
+            {reportFormOpen && (
+              <form
+                onSubmit={handleCreateReport}
+                className="rounded-xl border p-4 sm:p-5 space-y-4"
+                style={{ backgroundColor: "var(--surface-alt)", borderColor: "var(--border)" }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-display font-bold text-sm text-[var(--text)]">
+                    {isUr ? "نئی ہفتہ وار پیشرفت رپورٹ" : "Create Weekly Progress Report"}
+                  </h3>
+                  <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                    {isUr
+                      ? "محفوظ ہونے پر حیثیت: Pending Approval · Delivery: Not Sent"
+                      : "Saves as Pending Approval · Delivery: Not Sent"}
+                  </span>
+                </div>
+
+                {reportFormError && (
+                  <div
+                    className="rounded-lg border px-3 py-2 text-xs font-medium"
+                    style={{
+                      backgroundColor: "var(--surface)",
+                      borderColor: "var(--danger)",
+                      color: "var(--danger)",
+                    }}
+                  >
+                    {reportFormError}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <label className="block space-y-1 text-xs font-semibold text-[var(--text)]">
+                    <span>{isUr ? "مریض کا نام *" : "Patient Name *"}</span>
+                    <input
+                      type="text"
+                      required
+                      value={reportPatientName}
+                      onChange={(e) => setReportPatientName(e.target.value)}
+                      placeholder="e.g. patient 1"
+                      className="w-full rounded-lg border px-3 py-2 text-sm font-normal text-[var(--text)]"
+                      style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+                    />
+                  </label>
+                  <label className="block space-y-1 text-xs font-semibold text-[var(--text)]">
+                    <span>{isUr ? "فون نمبر" : "Phone"}</span>
+                    <input
+                      type="tel"
+                      value={reportPhone}
+                      onChange={(e) => setReportPhone(e.target.value)}
+                      placeholder="0300 1234567"
+                      className="w-full rounded-lg border px-3 py-2 text-sm font-normal font-mono-num text-[var(--text)]"
+                      style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+                    />
+                  </label>
+                  <label className="block space-y-1 text-xs font-semibold text-[var(--text)]">
+                    <span>{isUr ? "مریض ای میل (اختیاری)" : "Patient Email (Optional)"}</span>
+                    <input
+                      type="email"
+                      value={reportEmail}
+                      onChange={(e) => setReportEmail(e.target.value)}
+                      placeholder="patient@example.com"
+                      className="w-full rounded-lg border px-3 py-2 text-sm font-normal text-[var(--text)]"
+                      style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="block space-y-1 text-xs font-semibold text-[var(--text)]">
+                    <span>{isUr ? "ہفتے کی شروعات *" : "Week Start *"}</span>
+                    <input
+                      type="date"
+                      required
+                      value={reportWeekStart}
+                      onChange={(e) => setReportWeekStart(e.target.value)}
+                      className="w-full rounded-lg border px-3 py-2 text-sm font-normal font-mono-num text-[var(--text)]"
+                      style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+                    />
+                  </label>
+                  <label className="block space-y-1 text-xs font-semibold text-[var(--text)]">
+                    <span>{isUr ? "ہفتے کا اختتام *" : "Week End *"}</span>
+                    <input
+                      type="date"
+                      required
+                      value={reportWeekEnd}
+                      onChange={(e) => setReportWeekEnd(e.target.value)}
+                      className="w-full rounded-lg border px-3 py-2 text-sm font-normal font-mono-num text-[var(--text)]"
+                      style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+                    />
+                  </label>
+                </div>
+
+                <label className="block space-y-1 text-xs font-semibold text-[var(--text)]">
+                  <span>{isUr ? "ہفتہ وار پیشرفت کا خلاصہ *" : "Weekly Progress Summary *"}</span>
+                  <textarea
+                    rows={3}
+                    required
+                    value={reportSummary}
+                    onChange={(e) => setReportSummary(e.target.value)}
+                    placeholder={
+                      isUr
+                        ? "مریض کی حالت، بی پی/شوگر، ادویات کا اثر اور بہتری لکھیں..."
+                        : "Summarize symptom recovery, BP/sugar trend, medication adherence, and progress..."
+                    }
+                    className="w-full rounded-lg border px-3 py-2 text-sm font-normal text-[var(--text)]"
+                    style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+                  />
+                </label>
+
+                <label className="block space-y-1 text-xs font-semibold text-[var(--text)]">
+                  <span>{isUr ? "ڈاکٹر کے نوٹس / فالو اپ (اختیاری)" : "Doctor Notes / Follow-up (Optional)"}</span>
+                  <input
+                    type="text"
+                    value={reportNotes}
+                    onChange={(e) => setReportNotes(e.target.value)}
+                    placeholder={
+                      isUr
+                        ? "مثلاً: اگلا فالو اپ 7 دن بعد"
+                        : "e.g. Recheck BP next Friday"
+                    }
+                    className="w-full rounded-lg border px-3 py-2 text-sm font-normal text-[var(--text)]"
+                    style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+                  />
+                </label>
+
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReportFormOpen(false);
+                      setReportFormError(null);
+                    }}
+                    className="rounded-lg border px-3.5 py-2 text-xs font-semibold hover:bg-[var(--surface)]"
+                    style={{ borderColor: "var(--border)", color: "var(--text)" }}
+                  >
+                    {isUr ? "منسوخ" : "Cancel"}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={reportSubmitting || !supabaseAuthenticated}
+                    className="inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold theme-btn-primary disabled:opacity-60"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>
+                      {reportSubmitting
+                        ? isUr
+                          ? "محفوظ ہو رہا ہے..."
+                          : "Saving..."
+                        : isUr
+                        ? "رپورٹ محفوظ کریں (Pending Approval)"
+                        : "Save Report (Pending Approval)"}
+                    </span>
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="flex flex-wrap items-center gap-4 border-b text-xs font-semibold" style={{ borderColor: "var(--border)" }}>
+              {(["all", "Pending Approval", "Approved", "Rejected"] as const).map((tab) => {
+                const count =
+                  tab === "all"
+                    ? weeklyReports.length
+                    : weeklyReports.filter((r) => r.approvalStatus === tab).length;
+                const active = reportFilter === tab;
+                return (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setReportFilter(tab)}
+                    className="pb-2.5 -mb-px border-b-2 transition-colors whitespace-nowrap"
+                    style={{
+                      borderColor: active ? "var(--primary)" : "transparent",
+                      color: active ? "var(--primary)" : "var(--text-muted)",
+                    }}
+                  >
+                    {tab === "all" ? (isUr ? "تمام" : "All") : tab} ({count})
+                  </button>
+                );
+              })}
+            </div>
+
+            {filteredReports.length === 0 ? (
+              <p className="py-6 text-center text-xs text-[var(--text-muted)]">
+                {weeklyReportsSyncError
+                  ? isUr
+                    ? "SQL migration چلانے کے بعد Refresh دبائیں۔"
+                    : "Run the SQL migration in Supabase, then click Refresh."
+                  : !supabaseAuthenticated
+                  ? isUr
+                    ? "رپورٹس دیکھنے کے لیے ایڈمن سائن ان درکار ہے۔"
+                    : "Sign in as a Supabase admin to view weekly progress reports."
+                  : isUr
+                  ? "ابھی اس فلٹر میں کوئی ہفتہ وار رپورٹ نہیں ہے۔"
+                  : "No weekly progress reports match this filter yet."}
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-start">
+                  <thead>
+                    <tr className="border-b text-xs text-[var(--text-muted)]" style={{ borderColor: "var(--border)" }}>
+                      <th className="py-2.5 pe-4 text-start font-semibold">{isUr ? "مریض" : "Patient"}</th>
+                      <th className="py-2.5 pe-4 text-start font-semibold">{isUr ? "ہفتہ" : "Week"}</th>
+                      <th className="py-2.5 pe-4 text-start font-semibold">{isUr ? "خلاصہ" : "Summary"}</th>
+                      <th className="py-2.5 pe-4 text-start font-semibold">{isUr ? "منظوری" : "Approval"}</th>
+                      <th className="py-2.5 pe-4 text-start font-semibold">{isUr ? "ترسیل (n8n)" : "Delivery"}</th>
+                      <th className="py-2.5 text-end font-semibold">{isUr ? "ایکشن" : "Actions"}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y" style={{ borderColor: "var(--border)" }}>
+                    {filteredReports.map((rep) => (
+                      <tr key={rep.id}>
+                        <td className="py-3.5 pe-4 align-top">
+                          <div className="font-bold text-[var(--text)]">{rep.patientName}</div>
+                          {rep.phone ? (
+                            <div className="text-xs font-mono-num text-[var(--text-muted)]">{rep.phone}</div>
+                          ) : null}
+                          {rep.patientEmail ? (
+                            <div className="text-xs text-[var(--text-subtle)] break-all">{rep.patientEmail}</div>
+                          ) : null}
+                        </td>
+                        <td className="py-3.5 pe-4 whitespace-nowrap align-top text-xs font-mono-num text-[var(--text)]">
+                          <div>{rep.weekStart}</div>
+                          <div className="text-[var(--text-muted)]">→ {rep.weekEnd}</div>
+                        </td>
+                        <td className="py-3.5 pe-4 align-top text-xs text-[var(--text)] max-w-[260px]">
+                          <div className="leading-relaxed">{rep.summary}</div>
+                          {rep.notes ? (
+                            <div className="text-[var(--text-subtle)] mt-1">{rep.notes}</div>
+                          ) : null}
+                        </td>
+                        <td className="py-3.5 pe-4 whitespace-nowrap align-top text-xs">
+                          <div className="font-bold" style={{ color: approvalColor(rep.approvalStatus) }}>
+                            {rep.approvalStatus}
+                          </div>
+                          {rep.approvedAt ? (
+                            <div className="text-[11px] font-mono-num text-[var(--text-subtle)] mt-0.5">
+                              {new Date(rep.approvedAt).toLocaleDateString()}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td className="py-3.5 pe-4 whitespace-nowrap align-top text-xs font-semibold" style={{ color: deliveryColor(rep.deliveryStatus) }}>
+                          {rep.deliveryStatus}
+                        </td>
+                        <td className="py-3.5 text-end whitespace-nowrap align-top">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {rep.approvalStatus !== "Approved" && (
+                              <button
+                                type="button"
+                                disabled={approvingReportId === rep.id}
+                                onClick={() => void handleApproval(rep.id, "Approved")}
+                                className="inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-semibold theme-btn-primary disabled:opacity-60"
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                <span>{isUr ? "منظور کریں" : "Approve"}</span>
+                              </button>
+                            )}
+                            {rep.approvalStatus === "Pending Approval" && (
+                              <button
+                                type="button"
+                                disabled={approvingReportId === rep.id}
+                                onClick={() => void handleApproval(rep.id, "Rejected")}
+                                className="inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-semibold hover:bg-[var(--surface-alt)] disabled:opacity-60"
+                                style={{ borderColor: "var(--border)", color: "var(--danger)" }}
+                              >
+                                <XCircle className="h-3.5 w-3.5" />
+                                <span>{isUr ? "مسترد" : "Reject"}</span>
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Latest Records (Taza Tareen Records) (Screenshots 280–281) */}
       <div

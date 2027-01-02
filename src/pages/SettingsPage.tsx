@@ -1,8 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Check,
-  Copy,
-  Database,
   Globe,
   Laptop,
   LogIn,
@@ -21,30 +19,6 @@ import { useClinic } from "../context/ClinicContext";
 import { THEME_OPTIONS } from "../data/translations";
 import type { ClinicSettings, DeviceView } from "../types/clinic";
 import { sanitizeUrl } from "../utils/clinicLogic";
-
-const SUPABASE_SCHEMA_PREVIEW = `-- Paste and run in Supabase Dashboard -> SQL Editor (full script in supabase/schema.sql)
-create table if not exists public.appointments (
-  id uuid primary key default gen_random_uuid(),
-  token_number text not null,
-  patient_id uuid,
-  patient_name text not null,
-  phone text not null,
-  patient_email text,
-  appointment_date date not null,
-  preferred_time text not null,
-  visit_type text not null,
-  fee numeric not null default 0,
-  status text not null default 'Confirmed'
-    check (status in ('Pending', 'Confirmed', 'Waiting', 'Serving', 'Completed', 'Cancelled')),
-  notes text not null default '',
-  created_at timestamptz default now()
-);
-
-alter table public.appointments enable row level security;
-
-drop policy if exists "Anyone can book appointment" on public.appointments;
-create policy "Anyone can book appointment" on public.appointments
-  for insert with check (true);`;
 
 const MedicalDoctorIllustration: React.FC = () => (
   <svg
@@ -96,7 +70,6 @@ export const SettingsPage: React.FC = () => {
   const canEditClinic = isAdmin || serverConfig.previewMode;
 
   const [draft, setDraft] = useState<ClinicSettings>(clinicSettings);
-  const [copiedSql, setCopiedSql] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -153,16 +126,6 @@ export const SettingsPage: React.FC = () => {
     setDraft(next);
     updateClinicSettings(next);
     showToast(isUr ? "میڈیکل السٹریشن فعال کر دی گئی۔" : "Medical illustration enabled.");
-  };
-
-  const handleCopySql = async () => {
-    try {
-      await navigator.clipboard.writeText(SUPABASE_SCHEMA_PREVIEW);
-      setCopiedSql(true);
-      window.setTimeout(() => setCopiedSql(false), 2000);
-    } catch {
-      showToast("Copy unavailable in this browser.");
-    }
   };
 
   const lightThemes = THEME_OPTIONS.filter((opt) => opt.group === "light");
@@ -813,82 +776,6 @@ export const SettingsPage: React.FC = () => {
             })}
           </div>
         </div>
-      </section>
-
-      {/* Supabase Setup Status & Instructions */}
-      <section
-        className="rounded-2xl border p-5 sm:p-6 space-y-4"
-        style={{
-          backgroundColor: "var(--surface)",
-          borderColor: "var(--border)",
-          boxShadow: "var(--shadow-sm)",
-        }}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="font-display text-lg font-bold flex items-center gap-2 text-[var(--text)]">
-            <Database className="h-5 w-5" style={{ color: "var(--primary)" }} />
-            {t.settings.supabaseTitle}
-          </h2>
-          <span
-            className="text-xs font-bold"
-            style={{
-              color: serverConfig.supabaseConfigured ? "var(--success)" : "var(--warning)",
-            }}
-          >
-            {serverConfig.supabaseConfigured ? t.settings.connected : t.settings.notConnected}
-          </span>
-        </div>
-
-        {!serverConfig.supabaseConfigured && (
-          <div
-            className="rounded-xl border p-3.5 text-xs sm:text-sm font-medium"
-            style={{
-              backgroundColor: "var(--warning-soft)",
-              borderColor: "color-mix(in srgb, var(--warning) 30%, transparent)",
-              color: "var(--warning)",
-            }}
-          >
-            {isUr
-              ? "یہ ویب سائٹ ابھی Supabase سے منسلک نہیں ہے۔ GitHub repo میں Settings → Secrets and variables → Actions میں VITE_SUPABASE_URL اور VITE_SUPABASE_ANON_KEY شامل کر کے دوبارہ deploy کریں۔"
-              : "Supabase is not configured in this build. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in GitHub Settings → Secrets and variables → Actions and redeploy."}
-          </div>
-        )}
-
-        <div className="text-sm text-[var(--text-muted)] space-y-2">
-          <p className="font-semibold text-[var(--text)]">{t.settings.remainingSteps}:</p>
-          <ol className="list-decimal ps-5 space-y-1.5 text-xs sm:text-sm">
-            <li>Create a Supabase project and open the SQL Editor.</li>
-            <li>
-              Run the schema file provided in this project (<code>supabase/schema.sql</code>) to
-              create tables with Row-Level Security (RLS).
-            </li>
-            <li>
-              Set <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_ANON_KEY</code> in
-              environment variables.
-            </li>
-            <li>
-              Promote your first clinic administrator account by updating{" "}
-              <code>role = &apos;admin&apos;</code> in the <code>public.profiles</code> table.
-            </li>
-          </ol>
-        </div>
-
-        <div
-          className="rounded-xl border p-3.5 font-mono-num text-xs overflow-x-auto thin-scroll"
-          style={{ backgroundColor: "var(--surface-alt)", borderColor: "var(--border)" }}
-        >
-          <pre className="whitespace-pre">{SUPABASE_SCHEMA_PREVIEW}</pre>
-        </div>
-
-        <button
-          type="button"
-          onClick={handleCopySql}
-          className="inline-flex items-center gap-1.5 rounded-xl border px-4 py-2 text-xs font-semibold"
-          style={{ borderColor: "var(--border-strong)", color: "var(--text)" }}
-        >
-          {copiedSql ? <Check className="h-4 w-4 text-green-600" /> : <Copy className="h-4 w-4" />}
-          {copiedSql ? t.settings.copied : t.settings.copySql}
-        </button>
       </section>
     </div>
   );

@@ -96,6 +96,30 @@ create table if not exists public.notifications (
   created_at timestamptz default now()
 );
 
+create table if not exists public.weekly_reports (
+  id uuid primary key default gen_random_uuid(),
+  appointment_id uuid references public.appointments(id) on delete set null,
+  patient_id uuid references public.profiles(id) on delete set null,
+  patient_name text not null,
+  phone text not null default '',
+  patient_email text,
+  week_start date not null,
+  week_end date not null,
+  summary text not null,
+  notes text not null default '',
+  approval_status text not null default 'Pending Approval'
+    check (approval_status in ('Pending Approval', 'Approved', 'Rejected')),
+  delivery_status text not null default 'Not Sent'
+    check (delivery_status in ('Not Sent', 'Queued', 'Sent', 'Failed')),
+  approved_by uuid references public.profiles(id) on delete set null,
+  approved_at timestamptz,
+  created_at timestamptz not null default now(),
+  constraint weekly_reports_valid_date_range check (week_end >= week_start)
+);
+
+create index if not exists idx_weekly_reports_n8n_queue
+  on public.weekly_reports (approval_status, delivery_status, created_at desc);
+
 -- Enable Row Level Security
 alter table public.profiles enable row level security;
 alter table public.clinic_settings enable row level security;
@@ -104,6 +128,7 @@ alter table public.reviews enable row level security;
 alter table public.home_visits enable row level security;
 alter table public.fee_records enable row level security;
 alter table public.notifications enable row level security;
+alter table public.weekly_reports enable row level security;
 
 -- Helper function: check if current authenticated user is an admin
 create or replace function public.is_admin()
@@ -119,6 +144,8 @@ create policy "Admin update clinic settings" on public.clinic_settings for all u
 
 create policy "Users view own profile or admin views all" on public.profiles
   for select using (id = auth.uid() or public.is_admin());
+create policy "Users insert own patient profile" on public.profiles
+  for insert with check (id = auth.uid() and role = 'patient');
 create policy "Users update own profile" on public.profiles
   for update using (id = auth.uid()) with check (id = auth.uid() and role = (select role from public.profiles where id = auth.uid()));
 
@@ -152,3 +179,8 @@ create policy "Users view own notifications" on public.notifications
   for select using (user_id = auth.uid() or target_role = 'all' or (target_role = 'admin' and public.is_admin()));
 create policy "Users update own notifications read status" on public.notifications
   for update using (user_id = auth.uid() or (target_role = 'admin' and public.is_admin()));
+
+create policy "Admin manage weekly reports" on public.weekly_reports
+  for all using (public.is_admin()) with check (public.is_admin());
+create policy "Patients view own approved weekly reports" on public.weekly_reports
+  for select using (patient_id = auth.uid() and approval_status = 'Approved');
